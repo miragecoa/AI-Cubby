@@ -1,6 +1,6 @@
 {
   "name": "ai-cubby",
-  "version": "0.4.26",
+  "version": "0.4.27",
   "description": "AI小抽屉 - 本地资源自动入库与AI标签",
   "main": "out/main/main.js",
   "scripts": {
@@ -14,6 +14,7 @@
     "test:hotkey-takeover": "npm run build && node scripts/test-hotkey-takeover.mjs",
     "test:search-learning": "node --experimental-strip-types --test tests/search-learning-core.test.mjs",
     "test:resource-filter": "node --test tests/resource-filter.test.mjs",
+    "test:interaction-performance": "node --test tests/interaction-performance.test.mjs tests/resource-filter.test.mjs",
     "test:updater": "node --test tests/updater-handoff.test.mjs",
     "perf:search-input": "npm run build && node scripts/perf-search-input.mjs",
     "test:search-learning-flow": "npm run build && node scripts/test-search-learning-flow.mjs",
@@ -25,8 +26,7 @@
     "visual:smoke": "npm run build && node scripts/visual-smoke.mjs",
     "visual:open": "npm run build && node scripts/visual-open.mjs",
     "package": "electron-vite build && electron-builder && node ../scripts/repack.cjs",
-    "rebuild": "electron-rebuild -f -w better-sqlite3",
-    "test:interaction-performance": "node --test tests/interaction-performance.test.mjs tests/resource-filter.test.mjs"
+    "rebuild": "electron-rebuild -f -w better-sqlite3"
   },
   "devDependencies": {
     "@electron-toolkit/tsconfig": "^1.0.1",
@@ -41,6 +41,7 @@
     "vue-tsc": "^2.0.11"
   },
   "dependencies": {
+    "@lucide/vue": "^1.45.0",
     "@mozilla/readability": "^0.6.0",
     "better-sqlite3": "^9.4.3",
     "linkedom": "^0.18.12",

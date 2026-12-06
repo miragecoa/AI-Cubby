@@ -5,13 +5,15 @@ import { isUNC } from '../utils/fs-safe'
 import { spawn, execFile, ChildProcess } from 'child_process'
 import { promisify } from 'util'
 import { createInterface } from 'readline'
-import { upsertResource, updateResource, isIgnored, isBlockedDir, recordProcessStart, recordProcessStop, getResourceByPath, upgradeSteamGame, getAllAppResources, getSetting } from '../db/queries'
+import { upsertResource, upsertInstalledApp, updateResource, isIgnored, isBlockedDir, recordProcessStart, recordProcessStop, getResourceByPath, upgradeSteamGame, getAllAppResources, getAllIgnoredPaths, getSetting } from '../db/queries'
 import type { Resource } from '../db/queries'
 import { detectSteamGame } from './steam-detector'
 import { recordSearchResourceOpen } from '../search-learning'
 import type { SearchOpenSource } from '../search-learning-core'
-import { isAutoImportBlockedPath, isAutoImportBlockedFile } from '../disk-scan'
+import { isAutoImportBlockedPath, isAutoImportBlockedFile, isGuiExe } from '../disk-scan'
 import { hasAppIcon } from './app-icon'
+import { discoverInstalledApps, isIgnoredPackage } from './installed-apps'
+import { setTimeout as delay } from 'node:timers/promises'
 
 export interface RunningEvent {
   resourceId: string
@@ -52,19 +54,12 @@ const EXT_MAP: Record<string, Resource['type']> = {
   '.exe': 'app'
 }
 
-// .lnk 路径黑名单（用于 processLnk，大小写敏感，shell 返回路径一般大小写一致）
-const BLOCKED_PATHS = [
-  'C:\\Windows\\',
-  'C:\\Program Files\\WindowsApps\\',
-  'C:\\ProgramData\\Microsoft\\Windows\\'
-]
+const BLOCKED_PATHS = ['c:/windows/', 'c:/program files/windowsapps/', 'c:/programdata/microsoft/windows/']
 
-// 进程路径黑名单（小写比较，避免 WMI 返回路径大小写不一致）
-const BLOCKED_PROCESS_PATHS = [
-  'c:\\windows\\',
-  'c:\\program files\\windowsapps\\',
-  'c:\\programdata\\microsoft\\windows\\'
-]
+function isBlockedSystemPath(filePath: string): boolean {
+  const lower = filePath.replace(/\\+/g, '/').toLowerCase()
+  return lower.includes('/windowsapps/') || BLOCKED_PATHS.some(prefix => lower.startsWith(prefix))
+}
 
 // 进程路径中包含这些片段的视为辅助/后台进程，跳过
 // 注意：不能用 \\bin\\ —— 很多合法程序（OBS、FFmpeg等）安装在 bin 子目录里
@@ -141,7 +136,7 @@ function parseFileArgsFromCmdLine(cmdLine: string, exePath: string): string[] {
     if (seen.has(lower)) continue
     seen.add(lower)
 
-    if (BLOCKED_PROCESS_PATHS.some(p => lower.startsWith(p))) continue
+    if (isBlockedSystemPath(candidate)) continue
     if (isAutoImportBlockedPath(candidate)) continue
     if (isIgnored(candidate)) continue
     if (isBlockedDir(candidate)) continue
@@ -155,7 +150,13 @@ function parseFileArgsFromCmdLine(cmdLine: string, exePath: string): string[] {
 function isBlockedProcess(exePath: string): boolean {
   if (isAutoImportBlockedFile(exePath)) return true
   const lower = exePath.toLowerCase()
-  if (BLOCKED_PROCESS_PATHS.some(p => lower.startsWith(p))) return true
+  if (lower.replace(/\\/g, '/').includes('/windowsapps/')) {
+    try {
+      const resource = getResourceByPath(exePath)
+      if (typeof JSON.parse(resource?.meta || '{}').windows_app_id === 'string') return isIgnored(exePath) || isBlockedDir(exePath)
+    } catch { /* unknown package executables still follow the system-path exclusion */ }
+  }
+  if (isBlockedSystemPath(exePath)) return true
   if (BLOCKED_PATH_SEGMENTS.some(s => lower.includes(s))) return true
   const exeName = basename(lower, '.exe')
   if (BLOCKED_EXE_NAMES.has(exeName)) return true
@@ -247,6 +248,55 @@ let processWatcherProc: ChildProcess | null = null
 let monitorPaused = false
 let monitorStopped = true
 let onNewEntryCb: ((entry: Resource) => void) | null = null
+const startMenuWatchers: FSWatcher[] = []
+const unknownPackagePaths = new Set<string>()
+let installedScanTimer: ReturnType<typeof setTimeout> | undefined
+let installedScanController: AbortController | undefined
+let nextInstalledScanAt = 0
+
+export async function scanInstalledApplications(
+  cancelled: () => boolean = () => false,
+  signal?: AbortSignal,
+  onEntry?: (resource: Resource) => void,
+): Promise<Resource[]> {
+  const apps = await discoverInstalledApps(signal)
+  const ignored = getAllIgnoredPaths()
+  const changed: Resource[] = []
+  for (const app of apps) {
+    if (cancelled() || signal?.aborted) break
+    await delay(12, undefined, { signal })
+    if (cancelled() || isIgnored(app.filePath) || isIgnored(app.targetPath) || isIgnoredPackage(app, ignored)
+      || isBlockedDir(app.filePath) || isBlockedDir(app.targetPath)) continue
+    try {
+      const resource = upsertInstalledApp(app)
+      if (resource) { changed.push(resource); onEntry?.(resource) }
+    } catch (error) { console.warn('[Monitor] Installed app import failed:', app.title, error) }
+  }
+  return changed
+}
+
+function scheduleInstalledScan(ms: number): void {
+  if (monitorStopped) return
+  clearTimeout(installedScanTimer)
+  installedScanTimer = setTimeout(async () => {
+    if (monitorStopped) return
+    if (getSetting('consent_given') !== '1') { scheduleInstalledScan(30_000); return }
+    if (monitorPaused || installedScanController) { scheduleInstalledScan(5000); return }
+    const controller = new AbortController()
+    installedScanController = controller
+    nextInstalledScanAt = Date.now() + 30_000
+    try {
+      await scanInstalledApplications(() => monitorStopped || monitorPaused, controller.signal, resource => onNewEntryCb?.(resource))
+      if (!monitorStopped && !controller.signal.aborted) await checkInitialRunning()
+    } catch (error) {
+      if (!controller.signal.aborted) console.warn('[Monitor] Installed application discovery failed:', error)
+    } finally {
+      if (installedScanController === controller) installedScanController = undefined
+      if (monitorPaused && !monitorStopped && !controller.signal.aborted) scheduleInstalledScan(5000)
+    }
+  }, Math.max(ms, nextInstalledScanAt - Date.now()))
+  installedScanTimer.unref?.()
+}
 
 /** 暂停/恢复自动捕获（手动添加对话框打开时暂停，防止用户浏览文件时被自动入库） */
 export function setMonitorPaused(paused: boolean): void {
@@ -322,6 +372,10 @@ function startProcessWatcher(onNewEntry: (entry: Resource) => void): void {
       const cmdLine = second > 0 ? raw.slice(second + 1) : ''
       const lower = exePath.toLowerCase()
       if (!exePath || lower === ownExe || !lower.endsWith('.exe')) return
+      if (lower.replace(/\\/g, '/').includes('/windowsapps/') && !getResourceByPath(exePath) && !unknownPackagePaths.has(lower)) {
+        unknownPackagePaths.add(lower)
+        scheduleInstalledScan(1000)
+      }
       if (isBlockedProcess(exePath)) {
         console.log('[Monitor] Process skipped (blocked):', exePath)
         return
@@ -330,11 +384,11 @@ function startProcessWatcher(onNewEntry: (entry: Resource) => void): void {
 
       // 已入库的资源直接走追踪逻辑；新进程需先检查图标（无图标 = 辅助进程，跳过）
       const existingResource = getResourceByPath(lower)
-      if (!existingResource && !await hasAppIcon(exePath)) {
+      if (!existingResource && (!await isGuiExe(exePath) || !await hasAppIcon(exePath))) {
         console.log('[Monitor] Process skipped (no icon):', exePath)
         return
       }
-      if (monitorPaused || monitorStopped || processWatcherProc !== watcher) return
+      if (monitorPaused || monitorStopped || processWatcherProc !== watcher || isBlockedProcess(exePath)) return
 
       const lnkTitle = exeToLnkName.get(lower)
       const title = lnkTitle ?? basename(exePath, extname(exePath))
@@ -442,13 +496,13 @@ function startProcessWatcher(onNewEntry: (entry: Resource) => void): void {
 }
 
 /** 递归收集一个目录下所有 .lnk 文件的完整路径 */
-function collectLnkFiles(dir: string, result: string[] = []): string[] {
+function collectLnkFiles(dir: string, recursive: boolean, result: string[] = []): string[] {
   if (isUNC(dir)) return result  // Skip network directories to avoid blocking
   try {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       const fullPath = join(dir, entry.name)
       if (entry.isDirectory()) {
-        collectLnkFiles(fullPath, result)
+        if (recursive) collectLnkFiles(fullPath, true, result)
       } else if (entry.name.endsWith('.lnk')) {
         result.push(fullPath)
       }
@@ -460,9 +514,9 @@ function collectLnkFiles(dir: string, result: string[] = []): string[] {
 /** 启动时预扫描 .lnk，把「exe路径→快捷方式名称」写入 exeToLnkName，
  *  这样 WMI 检测到进程时就能用人类可读的名称，而不是裸的 exe 文件名。
  *  只建立映射，不写数据库。*/
-function preloadLnkNames(folders: string[]): void {
+function preloadLnkNames(folders: string[], recursive = false): void {
   for (const folder of folders) {
-    for (const lnkPath of collectLnkFiles(folder)) {
+    for (const lnkPath of collectLnkFiles(folder, recursive)) {
       try {
         const shortcut = shell.readShortcutLink(lnkPath)
         if (!shortcut.target) continue
@@ -619,12 +673,13 @@ export function startMonitor(onNewEntry: (entry: Resource) => void, onRunningCha
   console.log('[Monitor] Watching Desktop:', desktopPath)
 
   // 预热快捷方式名称映射（WMI 通道用来把 exe 路径翻译成显示名称）
-  // 扫描 Desktop + Recent + 开始菜单（用户 + 全局），递归处理子文件夹
+  // Only Start Menu subfolders contain installed application shortcuts.
   const appData    = process.env.APPDATA    ?? ''
   const programData = process.env.PROGRAMDATA ?? 'C:\\ProgramData'
   const startMenuUser   = join(appData,     'Microsoft', 'Windows', 'Start Menu', 'Programs')
   const startMenuGlobal = join(programData, 'Microsoft', 'Windows', 'Start Menu', 'Programs')
-  preloadLnkNames([desktopPath, recentPath, startMenuUser, startMenuGlobal])
+  preloadLnkNames([desktopPath, recentPath])
+  preloadLnkNames([startMenuUser, startMenuGlobal], true)
 
   // 启动时把已入库的 app 标题升级为 lnk 友好名称（chrome → Google Chrome）
   // 在 renderer 加载之前执行，renderer 初次查询 DB 即得到最新标题，无需 IPC
@@ -645,6 +700,16 @@ export function startMonitor(onNewEntry: (entry: Resource) => void, onRunningCha
 
   // 异步 PS 补充扫描：处理 readShortcutLink 失败的 lnk（VS Code 等）
   supplementLnkNamesFromPS([startMenuUser, startMenuGlobal])
+  for (const folder of [startMenuUser, startMenuGlobal]) {
+    if (!existsSync(folder)) continue
+    try {
+      startMenuWatchers.push(watch(folder, { persistent: false, recursive: true }, (_event, filename) => {
+        if (filename?.toString().toLowerCase().endsWith('.lnk')) scheduleInstalledScan(5000)
+      }))
+    } catch (error) { console.warn('[Monitor] Cannot watch Start Menu:', folder, error) }
+  }
+  nextInstalledScanAt = Date.now() + 12_000
+  scheduleInstalledScan(12_000)
 
   recentWatcher = watch(recentPath, { persistent: false }, (_event, filename) => {
     if (!filename?.endsWith('.lnk')) return
@@ -686,6 +751,12 @@ export function startMonitor(onNewEntry: (entry: Resource) => void, onRunningCha
 
 export function stopMonitor(): void {
   monitorStopped = true
+  clearTimeout(installedScanTimer)
+  installedScanController?.abort()
+  installedScanController = undefined
+  nextInstalledScanAt = 0
+  unknownPackagePaths.clear()
+  for (const watcher of startMenuWatchers.splice(0)) watcher.close()
   recentWatcher?.close(); recentWatcher = null
   desktopWatcher?.close(); desktopWatcher = null
   if (processWatcherProc) { processWatcherProc.kill(); processWatcherProc = null }
@@ -788,14 +859,15 @@ export async function scanRecentFolder(): Promise<Resource[]> {
     if (lower === ownExe) continue
     // 启动项同样排除已知后台组件，但保留普通应用的自启动入口。
     if (isAutoImportBlockedFile(exePath)) continue
-    if (BLOCKED_PROCESS_PATHS.some(p => lower.startsWith(p))) continue
+    if (isBlockedSystemPath(exePath)) continue
     if (isIgnored(exePath)) continue
     if (isBlockedDir(exePath)) continue
     const ext = extname(lower)
     const type = EXT_MAP[ext]
     if (!type) continue
     // exe 类型：新进程先检查图标，无图标的跳过
-    if (type === 'app' && !getResourceByPath(lower) && !await hasAppIcon(exePath)) continue
+    if (type === 'app' && !getResourceByPath(lower) && (!await isGuiExe(exePath) || !await hasAppIcon(exePath))) continue
+    if (isIgnored(exePath) || isBlockedDir(exePath)) continue
     const title = basename(exePath, ext)
     try {
       const resource = upsertResource({ type, title, file_path: lower, rating: 0 })
@@ -808,6 +880,8 @@ export async function scanRecentFolder(): Promise<Resource[]> {
     }
   }
 
+  try { results.push(...await scanInstalledApplications()) }
+  catch (error) { console.warn('[Monitor] Installed application scan failed:', error) }
   console.log(`[Monitor] Scan done, added/updated ${results.length} resources`)
   return results
 }
@@ -874,7 +948,8 @@ export async function scanProcesses(): Promise<Resource[]> {
     if (isBlockedProcess(exePath)) continue
 
     // 新进程先检查图标，无图标的跳过（辅助/后台进程通常没有图标）
-    if (!getResourceByPath(exePath) && !await hasAppIcon(exePath)) continue
+    if (!getResourceByPath(exePath) && (!await isGuiExe(exePath) || !await hasAppIcon(exePath))) continue
+    if (isBlockedProcess(exePath)) continue
 
     const title = basename(exePath, extname(exePath))
     try {
@@ -908,7 +983,7 @@ function processLnk(lnkPath: string): Resource | null {
 
   // 路径过滤
   if (isAutoImportBlockedFile(target)) return null
-  if (BLOCKED_PATHS.some((p) => target.startsWith(p))) {
+  if (isBlockedSystemPath(target)) {
     console.log('[Monitor] Blocked path:', target)
     return null
   }

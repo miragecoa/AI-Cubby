@@ -1,12 +1,12 @@
 <template>
   <Teleport to="body">
-    <div v-if="modelValue" class="overlay" @mousedown.self="close">
+    <div v-if="modelValue" class="overlay" @mousedown.self="!submitting && close()">
       <div class="modal" @dragover.prevent @drop.prevent="onDrop">
 
         <!-- 标题栏 -->
         <div class="modal-header">
           <span class="modal-title">{{ t('addModal.title') }}</span>
-          <button class="close-btn" @click="close" v-html="closeIcon" />
+          <button class="close-btn" :disabled="submitting" @click="close" v-html="closeIcon" />
         </div>
 
         <!-- 模式切换标签 -->
@@ -14,9 +14,11 @@
           <button
             v-for="tab in modeTabs" :key="tab.key"
             class="mode-tab" :class="{ active: mode === tab.key }"
+            :disabled="submitting"
             @click="mode = tab.key"
           >
-            <span class="mode-tab-icon" v-html="tab.icon" />{{ tab.label }}
+            <AppWindow v-if="tab.key === 'installed-apps'" class="mode-tab-icon" aria-hidden="true" />
+            <span v-else class="mode-tab-icon" v-html="tab.icon" />{{ tab.label }}
           </button>
         </div>
 
@@ -262,6 +264,43 @@
           </div>
         </template>
 
+        <template v-if="mode === 'installed-apps'">
+          <div class="modal-body-full installed-app-body" :aria-busy="installedLoading || submitting">
+            <div class="scan-header">
+              <div class="scan-path-row">
+                <input v-model="installedQuery" type="search" class="scan-path-input installed-app-search"
+                  :placeholder="t('addModal.installed.search')" :aria-label="t('addModal.installed.search')" />
+                <button class="scan-pick-btn installed-app-refresh" type="button" @click="loadInstalledApps"
+                  :disabled="installedLoading || submitting" :title="t('addModal.installed.refresh')"
+                  :aria-label="t('addModal.installed.refresh')"><RefreshCw :size="15" /></button>
+              </div>
+            </div>
+            <div v-if="installedLoading" class="scan-center" role="status">
+              <div class="spinner" />
+              <span class="scan-center-text">{{ t('addModal.installed.loading') }}</span>
+            </div>
+            <div v-else-if="filteredInstalledApps.length" class="scan-file-list">
+              <label v-for="app in filteredInstalledApps" :key="app.key" class="scan-file-row">
+                <input v-model="installedSelected" :value="app.key" type="checkbox" class="scan-checkbox" :disabled="submitting" />
+                <span class="scan-file-name installed-app-name" :title="app.title">{{ app.title }}</span>
+                <span v-if="app.appId" class="scan-file-path" :title="app.appId">{{ app.appId.split('_')[0] }}</span>
+              </label>
+            </div>
+            <div v-else-if="!installedError" class="scan-center" role="status">
+              <span class="scan-center-text">{{ t(installedApps.length ? 'addModal.installed.noMatch' : 'addModal.installed.empty') }}</span>
+            </div>
+          </div>
+          <div class="modal-footer">
+            <span v-if="installedError" class="error-msg" role="alert">{{ installedError }}</span>
+            <div class="footer-actions">
+              <button class="btn-cancel" :disabled="submitting" @click="close">{{ t('common.cancel') }}</button>
+              <button class="btn-add" :disabled="!installedSelected.length || installedLoading || submitting" @click="importInstalledApps">
+                {{ submitting ? t('addModal.scan.importing') : `${t('addModal.scan.import')} (${installedSelected.length})` }}
+              </button>
+            </div>
+          </div>
+        </template>
+
         <!-- ====== 扫描目录模式 ====== -->
         <template v-if="mode === 'scan-dir'">
           <div class="modal-body-full">
@@ -348,6 +387,7 @@
 
 <script setup lang="ts">
 import { ref, computed, watch, onMounted } from 'vue'
+import { AppWindow, RefreshCw } from '@lucide/vue'
 import { match as pinyinMatch } from 'pinyin-pro'
 import type { ResourceType } from '../stores/resources'
 import { useResourceStore } from '../stores/resources'
@@ -369,13 +409,14 @@ const store = useResourceStore()
 
 // ── 模式 ─────────────────────────────────────────────────
 type DocumentCreateKind = 'note' | 'txt' | 'csv' | 'docx' | 'xlsx' | 'pptx'
-const mode = ref<'document' | 'file' | 'scan-dir' | 'webpage'>('file')
+const mode = ref<'document' | 'file' | 'installed-apps' | 'scan-dir' | 'webpage'>('file')
 
 const modeTabs = computed(() => [
   { key: 'document' as const, label: t('addModal.tabs.document'), icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><path d="M8 13h8M8 17h6"/></svg>` },
   { key: 'file' as const,     label: t('addModal.tabs.fileOrFolder'), icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><path d="M4 18.5V20a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-1.5"/></svg>` },
   { key: 'scan-dir' as const, label: t('addModal.tabs.scanDir'),    icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/><line x1="9" y1="14" x2="15" y2="14"/><line x1="12" y1="11" x2="12" y2="17"/></svg>` },
   { key: 'webpage' as const,  label: t('addModal.tabs.webpage'),    icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>` },
+  { key: 'installed-apps' as const, label: t('addModal.installed.title'), icon: '' },
 ])
 
 // ── 类型映射 ────────────────────────────────────────────
@@ -449,6 +490,44 @@ const errorMsg = ref('')
 const pendingOverwrite = ref<{ resource: any; mode: 'file' | 'webpage' } | null>(null)
 const submitting = ref(false)
 const isDragOver = ref(false)
+
+const installedApps = ref<Awaited<ReturnType<typeof window.api.monitor.listInstalledApps>>>([])
+const installedSelected = ref<string[]>([])
+const installedQuery = ref('')
+const installedLoading = ref(false)
+const installedError = ref('')
+const filteredInstalledApps = computed(() => {
+  const query = installedQuery.value.trim().toLowerCase()
+  return installedApps.value.filter(app => app.title.toLowerCase().includes(query) || app.appId?.toLowerCase().includes(query))
+})
+watch(mode, value => { if (value === 'installed-apps') void loadInstalledApps() })
+
+async function loadInstalledApps() {
+  if (installedLoading.value) return
+  installedLoading.value = true
+  installedError.value = ''
+  try {
+    installedApps.value = await window.api.monitor.listInstalledApps()
+    const keys = new Set(installedApps.value.map(app => app.key))
+    installedSelected.value = installedSelected.value.filter(key => keys.has(key))
+  } catch {
+    installedError.value = t('addModal.installed.loadFailed')
+    installedApps.value = []
+    installedSelected.value = []
+  } finally { installedLoading.value = false }
+}
+
+async function importInstalledApps() {
+  if (submitting.value || !installedSelected.value.length) return
+  submitting.value = true
+  installedError.value = ''
+  try {
+    const resources = await window.api.monitor.importInstalledApps([...installedSelected.value])
+    for (const resource of resources) emit('added', resource)
+    close()
+  } catch { installedError.value = t('addModal.installed.importFailed') }
+  finally { submitting.value = false }
+}
 
 // ── 预览 ─────────────────────────────────────────────────
 const previewSrc = ref<string | null>(null)
@@ -593,6 +672,8 @@ function resetAll() {
   scanResults.value = []
   scanDirLoading.value = false
   scanTypeFilter.value = 'all'
+  installedQuery.value = ''
+  installedSelected.value = []
   submitting.value = false
   pendingOverwrite.value = null
   webForm.value = { url: '', title: '' }
@@ -1391,6 +1472,12 @@ const scanDirIcon   = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor
   flex-direction: column;
   overflow: hidden;
 }
+
+.installed-app-body { height: 360px; flex: 0 1 360px; }
+.installed-app-search { font-family: inherit; }
+.installed-app-search:focus-visible { border-color: var(--accent); }
+.installed-app-refresh { display: grid; place-items: center; padding-inline: 11px; }
+.installed-app-name { min-width: 0; flex: 0 1 auto; }
 
 /* ── 扫描目录 ────────────────────────────────────────── */
 .scan-header {

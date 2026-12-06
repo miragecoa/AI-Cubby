@@ -4,6 +4,7 @@ import { createHash } from 'crypto'
 import { deflateSync } from 'zlib'
 import { existsSync, createReadStream, statSync, copyFileSync, unlinkSync, readFileSync, mkdirSync, writeFileSync, readdirSync } from 'fs'
 import { writeFile } from 'fs/promises'
+import { startDailyBookmarkSync, stopDailyBookmarkSync } from './bookmark-sync'
 // import { pathToFileURL } from './utils/fs-safe'
 import { execFile } from 'child_process'
 
@@ -124,6 +125,7 @@ app.on('before-quit', (event) => {
   event.preventDefault()
   willQuit = true
   shortcuts.dispose()
+  stopDailyBookmarkSync()
   stopMonitor()
   flushRunningSessions()
   // 退出前同步保存窗口位置/大小，防止防抖定时器来不及触发
@@ -1666,6 +1668,10 @@ ipcRenderer.on('debug:log',(_,l)=>addLine(l));
       }
     }
   )
+
+  if (!isSmokeTest) startDailyBookmarkSync(resources => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('resource:batch', resources)
+  })
 
   // Run after the UI settles. This only probes stored paths and known library folders;
   // it never performs a whole-disk scan or removes user records.

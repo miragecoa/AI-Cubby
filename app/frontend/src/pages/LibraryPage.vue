@@ -1221,6 +1221,7 @@
               </button>
             </div>
           </div>
+          <p v-if="noteSyncError" class="note-sync-error" role="alert">{{ noteSyncError }}</p>
           <div class="note-editor-body">
             <div
               ref="noteSurfaceRef"
@@ -1979,6 +1980,8 @@ const noteEditor = reactive({
   selectedImageAlign: 'left' as 'left' | 'right' | 'inline',
 })
 const noteSurfaceRef = ref<HTMLElement | null>(null)
+const noteSyncBusy = ref(false)
+const noteSyncError = ref('')
 let noteDragImageId = ''
 let noteResizeState: { id: string; startX: number; startWidth: number; corner: 'nw' | 'ne' | 'sw' | 'se' } | null = null
 const NOTE_UNDO_LIMIT = 80
@@ -2499,8 +2502,11 @@ async function importBookmarksHtml() {
 async function importBrowserBookmarks() {
   browserImporting.value = true
   try {
-    const bookmarks = await window.api.webpage.importBrowserBookmarks()
-    await importBookmarksFromList(bookmarks)
+    const result = await window.api.webpage.syncBrowserBookmarks()
+    if (!result.added && !result.existing && !result.skipped) alert(t('library.bookmarkNotFound'))
+    else alert(result.existing
+      ? t('library.bookmarkImported', { n: result.added, e: result.existing })
+      : t('library.bookmarkImportedOnly', { n: result.added }))
   } catch (e: any) {
     alert(t('library.bookmarkFailed', { msg: e?.message ?? '' }))
   } finally {
@@ -3615,6 +3621,7 @@ async function loadTags() {
   const type = store.activeType === 'all' ? undefined : store.activeType
   dbTags.value = await window.api.tags.getForType(type, settingsStore.tagSort)
 }
+watch(() => store.resourceBatchRevision, () => loadTags())
 
 function onTagPanelResizeStart(e: MouseEvent) {
   tagPanelResizing.value = true
@@ -3863,15 +3870,14 @@ onMounted(async () => {
     await Promise.all([store.loadAll(), pinBoardRef.value?.reload()])
   })
 
-  // 首次启动（自动收录模式）：自动扫描 + 导入 Chrome 书签
+  // Browser bookmarks are synchronized by the background daily task.
   const pending = await window.api.settings.get('pending_first_scan')
   if (pending === '1') {
     await window.api.settings.set('pending_first_scan', '')
     // 系统扫描
     showScanModal.value = true
     doSystemScan()
-    // 浏览器书签导入（Chrome + Edge）+ 常用工具
-    importBrowserBookmarks()
+    // 常用工具
     addPresetApps()
   }
 
@@ -3954,7 +3960,10 @@ watch([listFilterBase, viewMode, typeSortDir, listSortCol, listSortDesc, locale]
     return
   }
   listSorting.value = true
-  if (!previous || previous[0] !== items) sortedListItems.value = []
+  if (!previous || previous[0] !== items) {
+    const ids = new Set(items.map(item => item.id))
+    sortedListItems.value = sortedListItems.value.filter(item => ids.has(item.id))
+  }
   const sorted = await runInSlices(sortInSlices(items.slice(), compareListResources), () => cancelled, isInteractionPending)
   if (!cancelled && sorted) {
     sortedListItems.value = sorted
@@ -3966,8 +3975,10 @@ watch(pageItems, (items, previous, onCleanup) => {
   let timer: ReturnType<typeof setTimeout>
   let cancelled = false
   onCleanup(() => { cancelled = true; clearTimeout(timer) })
-  const samePage = previous?.length === items.length && previous.every((item, i) => item.id === items[i].id)
-  if (!samePage) renderedItemCount.value = 0
+  const mounted = new Set(previous?.slice(0, renderedItemCount.value).map(item => item.id))
+  let retained = 0
+  while (retained < items.length && mounted.has(items[retained].id)) retained++
+  renderedItemCount.value = retained
   const reveal = () => {
     if (cancelled || renderedItemCount.value >= items.length) return
     if (isInteractionPending()) {
@@ -4749,6 +4760,94 @@ function setSelectedImageAlign(align: 'left' | 'right' | 'inline') {
   markNoteDirty()
 }
 
+function indentSelectedNoteLines(surface: HTMLElement, selection: Selection): boolean {
+  if (!selection.rangeCount || selection.isCollapsed) return false
+  const range = selection.getRangeAt(0).cloneRange()
+  if (!surface.contains(range.startContainer) || !surface.contains(range.endContainer)) return false
+  const document = surface.ownerDocument
+  type Point = { node: Node; offset: number }
+  const origin = { node: surface as Node, offset: 0 }
+  const lines: Array<{ start: Point; insert: Point }> = [{ start: origin, insert: origin }]
+  let hasContent = false
+  const current = () => lines[lines.length - 1]
+  const nextLine = (point: Point) => {
+    lines.push({ start: point, insert: point })
+    hasContent = false
+  }
+  const walk = (node: Node, index: number) => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      const text = node.textContent || ''
+      let offset = 0
+      for (;;) {
+        if (!hasContent) current().insert = { node, offset }
+        const newline = text.indexOf('\n', offset)
+        if (newline < 0) { if (offset < text.length) hasContent = true; break }
+        nextLine({ node, offset: newline + 1 })
+        offset = newline + 1
+      }
+      return
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE) return
+    const element = node as HTMLElement
+    if (element.contentEditable === 'false' || element.tagName === 'IMG') {
+      hasContent = true
+      return
+    }
+    const after = { node: node.parentNode!, offset: index + 1 }
+    if (element.tagName === 'BR') { nextLine(after); return }
+    const isBlock = element.tagName === 'DIV' || element.tagName === 'P'
+    if (isBlock) {
+      if (hasContent) nextLine({ node: node.parentNode!, offset: index })
+      current().insert = { node, offset: 0 }
+    }
+    Array.from(node.childNodes).forEach(walk)
+    if (isBlock) {
+      if (hasContent) nextLine(after)
+      else current().insert = after
+    }
+  }
+  Array.from(surface.childNodes).forEach(walk)
+  const start = range.cloneRange()
+  const end = range.cloneRange()
+  start.collapse(true)
+  end.collapse(false)
+  let first = 0
+  for (let i = 1; i < lines.length; i++) {
+    if (start.comparePoint(lines[i].start.node, lines[i].start.offset) > 0) break
+    first = i
+  }
+  let last = first
+  for (let i = first + 1; i < lines.length; i++) {
+    if (end.comparePoint(lines[i].start.node, lines[i].start.offset) >= 0) break
+    last = i
+  }
+  // DOM boundaries before a text node and offset zero inside it are the same line start.
+  while (last > first) {
+    const prefix = document.createRange()
+    prefix.setStart(lines[last].start.node, lines[last].start.offset)
+    prefix.setEnd(range.endContainer, range.endOffset)
+    if (prefix.toString() || prefix.cloneContents().querySelector('br, img, [contenteditable="false"]')) break
+    last--
+  }
+  const backward = selection.anchorNode === range.endContainer && selection.anchorOffset === range.endOffset
+  // Insert in reverse document order so saved offsets remain valid; never replace selected content.
+  for (let i = last; i >= first; i--) {
+    const point = lines[i].insert
+    if (point.node.nodeType === Node.TEXT_NODE) (point.node as Text).insertData(point.offset, '    ')
+    else {
+      const insertion = document.createRange()
+      insertion.setStart(point.node, point.offset)
+      insertion.collapse(true)
+      insertion.insertNode(document.createTextNode('    '))
+    }
+  }
+  selection.setBaseAndExtent(
+    backward ? range.endContainer : range.startContainer, backward ? range.endOffset : range.startOffset,
+    backward ? range.startContainer : range.endContainer, backward ? range.startOffset : range.endOffset,
+  )
+  return true
+}
+
 function handleNoteKeydown(event: KeyboardEvent) {
   if ((event.ctrlKey || event.metaKey) && !event.shiftKey && event.key.toLowerCase() === 'z') {
     event.preventDefault()
@@ -4765,10 +4864,15 @@ function handleNoteKeydown(event: KeyboardEvent) {
     deleteSelectedNoteImage()
     return
   }
-  if (event.key === 'Tab') {
+  if (event.key === 'Tab' && !event.isComposing) {
     event.preventDefault()
+    const surface = noteSurfaceRef.value
+    if (!surface) return
     pushNoteUndoSnapshot()
-    document.execCommand('insertText', false, '    ')
+    const selection = window.getSelection()
+    if (selection && !selection.isCollapsed) {
+      if (!indentSelectedNoteLines(surface, selection)) return
+    } else document.execCommand('insertText', false, '    ')
     markNoteDirty()
   }
 }
@@ -5010,10 +5114,11 @@ async function undoIgnore() {
   const res = toastResource.value
   if (toastTimer !== null) { clearTimeout(toastTimer); toastTimer = null }
   toastResource.value = null
+  const restored = await window.api.resources.restore(res)
+  if (!restored) return
   await window.api.ignoredPaths.remove(res.file_path)
-  ignoredPaths.value = ignoredPaths.value.filter(p => p !== res.file_path)
-  const result = await window.api.resources.add({ type: res.type, title: res.title, file_path: res.file_path, note: res.note })
-  if (result?.resource) store.addOrUpdate(result.resource as Resource)
+  ignoredPaths.value = ignoredPaths.value.filter(p => p.toLowerCase() !== res.file_path.toLowerCase())
+  store.addOrUpdate(restored)
 }
 
 async function deleteIgnored(filePath: string) {
@@ -6778,6 +6883,7 @@ async function deleteIgnored(filePath: string) {
   padding: 10px 12px 10px 16px;
   border-bottom: 1px solid var(--border);
 }
+.note-sync-error { margin: 0; padding: 8px 18px; color: var(--danger); font-size: 12px; line-height: 1.5; }
 .note-editor-title {
   min-width: 0;
   overflow: hidden;

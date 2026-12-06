@@ -109,6 +109,7 @@ declare global {
         onFilterGuiExesRemove: (callback: (path: string) => void) => () => void
       }
       onNewResource: (callback: (entry: object) => void) => () => void
+      onResourceBatch: (callback: (entries: object[]) => void) => () => void
       onRunningChange: (callback: (event: { resourceId: string; running: boolean; startTime?: number }) => void) => () => void
       onReload: (callback: () => void) => () => void
       onWake: (callback: () => void) => () => void
@@ -121,6 +122,8 @@ declare global {
         close: () => Promise<void>
       }
       monitor: {
+        listInstalledApps: () => Promise<Array<{ key: string; title: string; appId?: string }>>
+        importInstalledApps: (keys: string[]) => Promise<import('../stores/resources').Resource[]>
         scanNow:  () => Promise<import('../stores/resources').Resource[]>
         pause:    () => Promise<void>
         resume:   () => Promise<void>
@@ -206,6 +209,7 @@ declare global {
         fetchTitle: (url: string) => Promise<string | null>
         importChromeBookmarks: () => Promise<Array<{ name: string; url: string; folder: string }>>
         importBrowserBookmarks: () => Promise<Array<{ name: string; url: string; folder: string }>>
+        syncBrowserBookmarks: () => Promise<{ added: number; existing: number; skipped: number }>
       }
       masonry: {
         open: (items: Array<{ path: string; title: string }>) => Promise<void>

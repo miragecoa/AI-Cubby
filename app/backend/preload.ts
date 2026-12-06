@@ -163,6 +163,11 @@ contextBridge.exposeInMainWorld('api', {
     ipcRenderer.on('resource:new', (_event, entry) => callback(entry))
     return () => ipcRenderer.removeAllListeners('resource:new')
   },
+  onResourceBatch: (callback: (entries: object[]) => void) => {
+    const handler = (_event: unknown, entries: object[]) => callback(entries)
+    ipcRenderer.on('resource:batch', handler)
+    return () => ipcRenderer.removeListener('resource:batch', handler)
+  },
 
   // 通知前端重新加载全量资源（如标签可见性设置变更时）
   onReload: (callback: () => void) => {
@@ -215,6 +220,8 @@ contextBridge.exposeInMainWorld('api', {
 
   // 监听控制
   monitor: {
+    listInstalledApps: () => ipcRenderer.invoke('monitor:listInstalledApps'),
+    importInstalledApps: (keys: string[]) => ipcRenderer.invoke('monitor:importInstalledApps', keys),
     scanNow:  () => ipcRenderer.invoke('monitor:scanNow'),
     pause:    () => ipcRenderer.invoke('monitor:pause'),
     resume:   () => ipcRenderer.invoke('monitor:resume'),
@@ -362,6 +369,8 @@ contextBridge.exposeInMainWorld('api', {
       ipcRenderer.invoke('webpage:importChromeBookmarks'),
     importBrowserBookmarks: (): Promise<Array<{ name: string; url: string; folder: string }>> =>
       ipcRenderer.invoke('webpage:importBrowserBookmarks'),
+    syncBrowserBookmarks: (): Promise<{ added: number; existing: number; skipped: number }> =>
+      ipcRenderer.invoke('webpage:syncBrowserBookmarks'),
     importBookmarksHtml: (): Promise<Array<{ name: string; url: string; folder: string }>> =>
       ipcRenderer.invoke('webpage:importBookmarksHtml'),
     parseBookmarksHtml: (filePath: string): Promise<Array<{ name: string; url: string; folder: string }>> =>

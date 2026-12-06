@@ -62,12 +62,87 @@ const defaults = {
   type: 'all', query: '', activeTags: [], excludedTags: [], contentQuery: '', contentType: '', contentResults: [],
   learnedQuery: '', learnedType: '', learnedResults: [], sortField: 'lastUsed', pinRunning: true, runningIds: new Set(),
 }
+
+test('background resource batches wait for idle and cannot undo subsequent edits or removals', async () => {
+  let interacting = true
+  const settings = reactive({ resourceSort: 'lastUsed', cardDisplay: { pinRunning: true } })
+  const { useResourceStore } = loadModule('../frontend/src/stores/resources.ts', {
+    './settings': { useSettingsStore: () => settings },
+    '../utils/resource-filter': { filterResources }, '../utils/work-slices': { runInSlices },
+    '../utils/image-cache': { isInteractionPending: () => interacting },
+    __window: { api: { resources: { remove: async () => {} } } },
+  })
+  const store = useResourceStore(createPinia())
+  try {
+    store.items = [resource('saved', 'Original'), resource('removed', 'Remove me')]
+    store.queueResourceUpdates([resource('saved', 'Stale'), resource('removed', 'Stale'), resource('new', 'New bookmark')])
+    await new Promise(resolve => setTimeout(resolve, 550))
+    assert.equal(store.items.some(item => item.id === 'new'), false)
+    store.addOrUpdate(resource('saved', 'My edit'))
+    await store.remove('removed')
+    interacting = false
+    await new Promise(resolve => setTimeout(resolve, 150))
+    assert.equal(store.items.find(item => item.id === 'saved').title, 'My edit')
+    assert.equal(store.items.some(item => item.id === 'removed'), false)
+    assert.equal(store.items.some(item => item.id === 'new'), true)
+    assert.equal(store.resourceBatchRevision, 1)
+  } finally { store.$dispose() }
+})
+test('ignoring removes only its row and rejects delayed search or capture results', async () => {
+  let interacting = false
+  const settings = reactive({ resourceSort: 'lastUsed', cardDisplay: { pinRunning: true } })
+  const ignored = []
+  const { useResourceStore } = loadModule('../frontend/src/stores/resources.ts', {
+    './settings': { useSettingsStore: () => settings },
+    '../utils/resource-filter': { filterResources }, '../utils/work-slices': { runInSlices },
+    '../utils/image-cache': { isInteractionPending: () => interacting },
+    __window: { api: { resources: {
+      ignore: async (...args) => { ignored.push(args) },
+      getPage: () => { throw new Error('Ignoring must not reload the database') },
+    } } },
+  })
+  const store = useResourceStore(createPinia())
+  const removed = resource('first', 'Needle first')
+  const waitForFilter = async () => {
+    await nextTick()
+    for (let i = 0; i < 200 && store.filtering; i++) await new Promise(resolve => setTimeout(resolve, 5))
+    assert.equal(store.filtering, false)
+  }
+  try {
+    store.items = [removed, resource('second', 'Needle second'), resource('third', 'Needle third')]
+    store.searchQuery = 'needle'
+    await waitForFilter()
+    const survivor = store.filtered.find(item => item.id === 'second')
+    interacting = true
+    await store.ignore(removed.file_path, removed.id)
+    await nextTick()
+    assert.deepEqual(ignored, [[removed.file_path, removed.id]])
+    assert.deepEqual(Array.from(store.filtered, item => item.id), ['second', 'third'])
+    assert.equal(store.filtered[0], survivor, 'unaffected rows retain their identity while filtering is paused')
+    store.setContentSearchResults('needle', 'all', [removed])
+    store.queueResourceUpdates([removed])
+    interacting = false
+    await new Promise(resolve => setTimeout(resolve, 550))
+    await waitForFilter()
+    assert.deepEqual(Array.from(store.filtered, item => item.id), ['second', 'third'])
+    assert.equal(store.items.some(item => item.id === removed.id), false)
+    store.addOrUpdate(removed)
+    await waitForFilter()
+    assert.equal(store.filtered.some(item => item.id === removed.id), true, 'explicit undo can restore an ignored row')
+  } finally { store.$dispose() }
+})
+
 function finish(steps) {
   let step
   do { step = steps.next() } while (!step.done)
   return step.value
 }
 const filter = (items, options = {}) => Array.from(finish(filterResources(items, { ...defaults, ...options })).items, r => r.id)
+
+test('registered apps can be found by package name when the Windows display name differs', () => {
+  const codex = resource('registered', 'ChatGPT', { meta: JSON.stringify({ windows_app_id: 'OpenAI.Codex_pub!App' }) })
+  assert.deepEqual(filter([codex, resource('other', 'Browser')], { query: 'codex' }), ['registered'])
+})
 
 test('title, tag, pinyin and token ranking retain their priorities and pinned boost', () => {
   const items = [resource('part', 'My Discord'), resource('tag', 'Chat', { tags: [{ id: 1, name: 'discord' }] }),
@@ -233,6 +308,51 @@ test('resource pages preserve order, tag data, privacy and equal-timestamp bound
   } finally {
     db.close()
   }
+})
+
+test('registered application updates retain identity, user data and statistics across package versions', () => {
+  const db = new DatabaseSync(':memory:')
+  try {
+    db.exec(loadModule('../backend/db/schema.ts').SCHEMA_SQL)
+    db.exec('ALTER TABLE resources ADD COLUMN file_size INTEGER DEFAULT 0; ALTER TABLE resources ADD COLUMN user_modified INTEGER DEFAULT 0')
+    db.exec('ALTER TABLE resource_tags ADD COLUMN assigned_at INTEGER DEFAULT 0')
+    const { upsertInstalledApp, getResourceById, isLocalResource, cleanupResources, setShowDirTags, restoreResource, addIgnoredPath, isIgnored, removeIgnoredPath } = loadModule('../backend/db/queries.ts', {
+      './index': { getDb: () => ({ prepare: sql => db.prepare(sql), transaction: fn => fn }) }, '../utils/path-size': { getPathSize: () => 0 },
+    })
+    setShowDirTags(false)
+    const first = upsertInstalledApp({ title: 'Claude', filePath: 'C:/WindowsApps/Claude_1.0.0.0_x64__pub/app/Claude.exe', appId: 'Claude_pub!Claude' })
+    db.prepare('UPDATE resources SET title=?, user_modified=1, open_count=7, total_run_time=123, rating=4, note=?, cover_path=?, meta=? WHERE id=?')
+      .run('My app', 'Private note', 'cover.png', JSON.stringify({ windows_app_id: 'Claude_pub!Claude', retained: true }), first.id)
+    db.prepare('INSERT INTO tags(id,name) VALUES (1,?)').run('Work')
+    db.prepare('INSERT INTO resource_tags(resource_id,tag_id,source) VALUES (?,1,?)').run(first.id, 'manual')
+    const next = { title: 'Claude Desktop', filePath: 'C:/WindowsApps/Claude_2.0.0.0_x64__pub/app/Claude.exe', appId: 'Claude_pub!Claude' }
+    const updated = upsertInstalledApp(next)
+    assert.equal(updated.id, first.id)
+    assert.equal(updated.title, 'My app')
+    assert.equal(updated.open_count, 7)
+    assert.equal(updated.total_run_time, 123)
+    assert.equal(updated.rating, 4)
+    assert.equal(updated.note, 'Private note')
+    assert.equal(updated.cover_path, 'cover.png')
+    assert.equal(JSON.parse(updated.meta).retained, true)
+    assert.equal(updated.tags[0].name, 'Work')
+    assert.equal(isLocalResource(updated), false)
+    assert.equal(upsertInstalledApp(next), null, 'unchanged discovery does not emit a new resource or usage update')
+    assert.equal(cleanupResources('missing').resources, 0, 'protected package paths are not missing local files')
+    assert.equal(getResourceById(first.id).open_count, 7)
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM resources').get().n, 1)
+    db.exec('ALTER TABLE ignored_paths ADD COLUMN added_at INTEGER DEFAULT 0')
+    addIgnoredPath(next.filePath)
+    assert.equal(isIgnored(next.filePath), true)
+    removeIgnoredPath(next.filePath)
+    assert.equal(isIgnored(next.filePath), false, 'mixed-case Windows paths can be unignored')
+    db.prepare('DELETE FROM resources WHERE id=?').run(updated.id)
+    const restored = restoreResource(updated)
+    assert.equal(restored.id, updated.id)
+    assert.equal(restored.user_modified, 1)
+    assert.equal(restored.meta, updated.meta, 'undo retains the registered launch identity')
+    assert.equal(restored.tags[0].name, 'Work')
+  } finally { db.close() }
 })
 
 test('content search yields, preserves full-body matching, scopes types and stops cancelled work', async () => {

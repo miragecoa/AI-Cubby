@@ -75,6 +75,7 @@ export const useResourceStore = defineStore('resources', () => {
   const filteredUntaggedCount = ref(0)
   const searchTags = shallowRef<Array<{ id: number; name: string }>>([])
   const resourceById = shallowRef(new Map<string, Resource>())
+  const resourceBatchRevision = ref(0)
   const filterRevision = ref(0)
   const settingsStore = useSettingsStore()
 
@@ -95,8 +96,8 @@ export const useResourceStore = defineStore('resources', () => {
     const type = activeType.value
     const queryChanged = !previous || previous[2] !== type || previous[3] !== query
     filtering.value = true
-    // A new snapshot must not reveal the previously mounted full page at once.
-    if (queryChanged || !previous || previous[0] !== items.value) {
+    // Keep mounted rows during local edits/removals; only a new query clears the view.
+    if (queryChanged) {
       filtered.value = []
       filteredTagCounts.value = new Map()
       filteredUntaggedCount.value = 0
@@ -140,9 +141,31 @@ export const useResourceStore = defineStore('resources', () => {
   })
   let loadSeq = 0
   let pendingChanges = new Map<string, Resource | null>()
-  onScopeDispose(() => { loadSeq++ })
+  const removedIds = new Set<string>()
+  const queuedUpdates = new Map<string, Resource>()
+  let queuedUpdateTimer: ReturnType<typeof setTimeout> | undefined
+  onScopeDispose(() => { loadSeq++; clearTimeout(queuedUpdateTimer); queuedUpdates.clear() })
+
+  function queueResourceUpdates(resources: Resource[]) {
+    for (const resource of resources) if (!removedIds.has(resource.id)) queuedUpdates.set(resource.id, resource)
+    if (!queuedUpdateTimer) queuedUpdateTimer = setTimeout(flushQueuedUpdates, 500)
+  }
+
+  function flushQueuedUpdates() {
+    if (!queuedUpdates.size) { queuedUpdateTimer = undefined; return }
+    if (isInteractionPending()) {
+      queuedUpdateTimer = setTimeout(flushQueuedUpdates, 100)
+      return
+    }
+    queuedUpdateTimer = undefined
+    const resources = [...queuedUpdates.values()]
+    queuedUpdates.clear()
+    addOrUpdateMany(resources)
+  }
+
   async function loadAll() {
     const seq = ++loadSeq
+    queuedUpdates.clear()
     pendingChanges = new Map()
     loading.value = true
     const loaded: Resource[] = []
@@ -169,6 +192,7 @@ export const useResourceStore = defineStore('resources', () => {
         else loaded[index] = resource
       }
       items.value = loaded.filter(resource => pendingChanges.get(resource.id) !== null)
+      for (const resource of items.value) removedIds.delete(resource.id)
     } finally {
       if (seq === loadSeq) {
         loading.value = false
@@ -185,7 +209,7 @@ export const useResourceStore = defineStore('resources', () => {
   function setContentSearchResults(query: string, type: string, resources: Resource[]) {
     contentSearchQuery.value = query
     contentSearchType.value = type
-    contentSearchResults.value = resources
+    contentSearchResults.value = resources.filter(resource => !removedIds.has(resource.id))
   }
 
   function setLearnedSearchResults(query: string, type: string, results: Array<{ resourceId: string; score: number }>) {
@@ -195,6 +219,8 @@ export const useResourceStore = defineStore('resources', () => {
   }
 
   function addOrUpdate(resource: Resource) {
+    removedIds.delete(resource.id)
+    queuedUpdates.delete(resource.id)
     if (loading.value) pendingChanges.set(resource.id, resource)
     const idx = items.value.findIndex((r) => r.id === resource.id)
     if (idx >= 0) {
@@ -205,38 +231,54 @@ export const useResourceStore = defineStore('resources', () => {
     refreshFiltered()
   }
 
+  function removeFromSnapshot(ids: string[]) {
+    const idSet = new Set(ids)
+    for (const id of ids) {
+      removedIds.add(id)
+      queuedUpdates.delete(id)
+      if (loading.value) pendingChanges.set(id, null)
+      runningMap.value.delete(id)
+    }
+    if (!runningMap.value.size && clockTimer) {
+      clearInterval(clockTimer)
+      clockTimer = null
+    }
+    items.value = items.value.filter(resource => !idSet.has(resource.id))
+    filtered.value = filtered.value.filter(resource => !idSet.has(resource.id))
+    contentSearchResults.value = contentSearchResults.value.filter(resource => !idSet.has(resource.id))
+    const byId = new Map(resourceById.value)
+    for (const id of ids) byId.delete(id)
+    resourceById.value = byId
+  }
+
   async function remove(id: string) {
     await window.api.resources.remove(id)
-    if (loading.value) pendingChanges.set(id, null)
-    items.value = items.value.filter((r) => r.id !== id)
-    runningMap.value.delete(id)
+    removeFromSnapshot([id])
   }
 
   async function ignore(filePath: string, id: string) {
     await window.api.resources.ignore(filePath, id)
-    if (loading.value) pendingChanges.set(id, null)
-    items.value = items.value.filter((r) => r.id !== id)
-    runningMap.value.delete(id)
+    removeFromSnapshot([id])
   }
 
   async function batchIgnore(filePaths: string[], ids: string[]) {
     await window.api.resources.batchIgnore(filePaths)
-    const idSet = new Set(ids)
-    if (loading.value) for (const id of ids) pendingChanges.set(id, null)
-    items.value = items.value.filter((r) => !idSet.has(r.id))
-    for (const id of ids) runningMap.value.delete(id)
+    removeFromSnapshot(ids)
   }
 
   async function batchRemove(ids: string[]) {
     await window.api.resources.batchRemove(ids)
-    const idSet = new Set(ids)
-    if (loading.value) for (const id of ids) pendingChanges.set(id, null)
-    items.value = items.value.filter((r) => !idSet.has(r.id))
-    for (const id of ids) runningMap.value.delete(id)
+    removeFromSnapshot(ids)
   }
 
   async function batchUpdate(ids: string[], data: Partial<Resource>) {
     const updated = await window.api.resources.batchUpdate(ids, data)
+    addOrUpdateMany(updated)
+  }
+
+  function addOrUpdateMany(updated: Resource[]) {
+    if (!updated.length) return
+    for (const resource of updated) queuedUpdates.delete(resource.id)
     const changes = new Map(updated.map(resource => [resource.id, resource]))
     if (loading.value) for (const resource of updated) pendingChanges.set(resource.id, resource)
     const next = toRaw(items.value).map(resource => {
@@ -245,11 +287,13 @@ export const useResourceStore = defineStore('resources', () => {
       return replacement ?? resource
     })
     items.value = [...changes.values()].reverse().concat(next)
+    resourceBatchRevision.value++
     refreshFiltered()
   }
 
   async function batchReplacePath(oldPrefix: string, newPrefix: string): Promise<number> {
     const result = await window.api.resources.batchReplacePath(oldPrefix, newPrefix)
+    queuedUpdates.clear()
     loadSeq++
     loading.value = false
     pendingChanges.clear()
@@ -263,7 +307,7 @@ export const useResourceStore = defineStore('resources', () => {
     filtered, filtering, filteredQuery, refreshFiltered, counts,
     filteredTagCounts, filteredUntaggedCount, searchTags, resourceById,
     setContentSearchResults, setLearnedSearchResults,
-    loadAll, addOrUpdate, remove, ignore, batchIgnore,
+    loadAll, addOrUpdate, queueResourceUpdates, resourceBatchRevision, remove, ignore, batchIgnore,
     batchRemove, batchUpdate, batchReplacePath
   }
 })

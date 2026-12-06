@@ -90,6 +90,8 @@ import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter, useRoute } from 'vue-router'
 import { useResourceStore } from './stores/resources'
+import type { Resource } from './stores/resources'
+import { deferIdleWork } from './utils/image-cache'
 import { useSettingsStore } from './stores/settings'
 import { useAiStore } from './stores/ai'
 import Sidebar from './components/Sidebar.vue'
@@ -136,6 +138,7 @@ function toggleSettings() {
 }
 
 let unsubscribe: (() => void) | null = null
+let unsubscribeResourceBatch: (() => void) | null = null
 let unsubscribeRunning: (() => void) | null = null
 let unsubscribeMaximize: (() => void) | null = null
 let unsubscribeIconChanged: (() => void) | null = null
@@ -146,11 +149,19 @@ const winMaximize = () => window.api.win.maximize()
 const winClose    = () => window.api.win.close()
 const winTogglePin = async () => { isPinned.value = await window.api.win.toggleAlwaysOnTop() }
 
+function deferBackgroundUpdates() { deferIdleWork() }
+
 function startApp() {
+  document.addEventListener('input', deferBackgroundUpdates, true)
+  document.addEventListener('keydown', deferBackgroundUpdates, true)
+  document.addEventListener('wheel', deferBackgroundUpdates, { capture: true, passive: true })
   store.loadAll()
   aiStore.init()
   unsubscribe = window.api.onNewResource((entry) => {
-    store.addOrUpdate(entry as any)
+    store.queueResourceUpdates([entry as Resource])
+  })
+  unsubscribeResourceBatch = window.api.onResourceBatch(entries => {
+    store.queueResourceUpdates(entries as Resource[])
   })
   unsubscribeRunning = window.api.onRunningChange((event) => {
     store.setRunning(event.resourceId, event.running, event.startTime)
@@ -201,7 +212,11 @@ async function onConsent(mode: 'auto' | 'manual') {
 }
 
 onUnmounted(() => {
+  document.removeEventListener('input', deferBackgroundUpdates, true)
+  document.removeEventListener('keydown', deferBackgroundUpdates, true)
+  document.removeEventListener('wheel', deferBackgroundUpdates, true)
   unsubscribe?.()
+  unsubscribeResourceBatch?.()
   unsubscribeRunning?.()
   unsubscribeMaximize?.()
   unsubscribeIconChanged?.()

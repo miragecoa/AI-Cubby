@@ -43,6 +43,12 @@ function relevance(resource: Resource, query: string, tokens: string[], tagScore
       if (index >= 0) score = 900 - Math.round(index / tokens.length * 100)
     }
   }
+  if (score < 0 && resource.type === 'app' && resource.meta?.includes('"windows_app_id"')) {
+    try {
+      const appId = JSON.parse(resource.meta)?.windows_app_id
+      if (typeof appId === 'string' && appId.toLowerCase().includes(query)) score = 2400
+    } catch { /* old metadata may not be valid JSON */ }
+  }
   for (const tag of resource.tags ?? []) {
     const cached = tagScores.get(tag.name)
     if (cached !== undefined) {

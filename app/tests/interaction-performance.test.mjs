@@ -154,6 +154,7 @@ test('disabled capture starts no watchers, and toggling does not duplicate or re
     readline: { createInterface: () => new EventEmitter() },
     '../db/queries': { getSetting: () => String(enabled), getAllAppResources: () => [] },
     '../utils/fs-safe': { isUNC: () => false }, './steam-detector': {}, '../search-learning': {}, '../disk-scan': {}, './app-icon': {},
+    './installed-apps': { discoverInstalledApps: async () => [], isIgnoredPackage: () => false },
   }, { process, Buffer, console, setTimeout: () => 0 })
   monitor.startMonitor(() => {})
   assert.equal(watches, 0)

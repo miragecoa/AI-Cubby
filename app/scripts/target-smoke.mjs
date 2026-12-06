@@ -226,7 +226,99 @@ try {
     throw new Error(`second ctrl-z did not step back to pre-resize image state: ${JSON.stringify({ secondUndoState, widthBefore })}`)
   }
 
-  console.log(JSON.stringify({ profileRoot, chromeAudit, chromeScreenshotPath, searchHit: result.searchHit, menuTexts, surfaceStyle, visibleHandles, imageState, widthBefore, widthAfter, imageCountAfterDelete, restoredState, secondUndoState, controlsScreenshotPath, screenshotPath }, null, 2))
+  const inlineImage = await surface.locator('.note-flow-image').first().evaluate(el => el.outerHTML)
+  const longText = Array.from({ length: 5000 }, (_, i) => `Line ${i}`).join('\n')
+  const indentCases = [
+    { name: 'text newlines and partial selection', html: 'alpha\nbeta\ngamma', start: [0], from: 2, end: [0], to: 12, expected: '    alpha\n    beta\n    gamma' },
+    { name: 'line breaks', html: 'alpha<br>beta<br>gamma', start: [0], from: 2, end: [2], to: 2, expected: '    alpha<br>    beta<br>gamma' },
+    { name: 'exclusive next-line boundary', html: 'alpha<br>beta<br>gamma', start: [0], from: 0, end: [4], to: 0, expected: '    alpha<br>    beta<br>gamma' },
+    { name: 'paragraphs after inline text', html: 'alpha<div>beta</div><div>gamma</div>', start: [0], from: 1, end: [2, 0], to: 2, expected: '    alpha<div>    beta</div><div>    gamma</div>' },
+    { name: 'start before a paragraph', html: 'alpha<div>beta</div><div>gamma</div>', start: [], from: 1, end: [2, 0], to: 2, expected: 'alpha<div>    beta</div><div>    gamma</div>' },
+    { name: 'inline formatting', html: '<b>alpha</b><br><i>beta</i>', start: [0, 0], from: 1, end: [2, 0], to: 3, expected: '<b>    alpha</b><br><i>    beta</i>' },
+    { name: 'empty lines', html: 'alpha<br><br>gamma', start: [0], from: 0, end: [3], to: 3, expected: '    alpha<br>    <br>    gamma' },
+    { name: 'images remain intact', html: `alpha<br>${inlineImage}beta`, start: [], from: 0, end: [], to: 4, expected: `    alpha<br>    ${inlineImage}beta` },
+    { name: 'backward selection', html: 'alpha\nbeta\ngamma', start: [0], from: 2, end: [0], to: 12, backward: true, expected: '    alpha\n    beta\n    gamma' },
+    { name: 'repeat indentation', html: 'alpha\nbeta', start: [0], from: 0, end: [0], to: 10, repeats: 2, expected: '        alpha\n        beta' },
+    { name: 'large selection', html: longText, start: [0], from: 0, end: [0], to: longText.length, expected: longText.replace(/^/gm, '    ') },
+  ]
+  for (const fixture of indentCases) {
+    const before = await surface.evaluate((el, fixture) => {
+      el.innerHTML = fixture.html
+      el.focus()
+      const at = path => path.reduce((node, index) => node.childNodes[index], el)
+      const selection = window.getSelection()
+      const start = at(fixture.start)
+      const end = at(fixture.end)
+      selection.setBaseAndExtent(
+        fixture.backward ? end : start, fixture.backward ? fixture.to : fixture.from,
+        fixture.backward ? start : end, fixture.backward ? fixture.from : fixture.to,
+      )
+      window.indentFixtureImage = el.querySelector('img')
+      return el.innerHTML
+    }, fixture)
+    for (let i = 0; i < (fixture.repeats || 1); i++) await page.keyboard.press('Tab')
+    const after = await surface.evaluate(el => {
+      const selection = window.getSelection()
+      const range = selection.getRangeAt(0)
+      return {
+        html: el.innerHTML, selected: !selection.isCollapsed,
+        backward: selection.anchorNode === range.endContainer && selection.anchorOffset === range.endOffset,
+        imageIntact: window.indentFixtureImage === el.querySelector('img'),
+      }
+    })
+    if (after.html !== fixture.expected || !after.selected || !after.imageIntact || after.backward !== !!fixture.backward) {
+      throw new Error(`Tab indentation failed: ${fixture.name}; ${JSON.stringify({ ...after, html: after.html.slice(0, 300) })}`)
+    }
+    for (let i = 0; i < (fixture.repeats || 1); i++) await page.keyboard.press('Control+Z')
+    if (await surface.innerHTML() !== before) throw new Error(`Tab undo failed: ${fixture.name}`)
+  }
+  await surface.evaluate(el => {
+    el.textContent = 'alpha'
+    el.focus()
+    window.getSelection().setBaseAndExtent(el.firstChild, 2, el.firstChild, 2)
+  })
+  await page.keyboard.press('Tab')
+  const caretText = await surface.textContent()
+  if (caretText.replace(/\u00a0/g, ' ') !== 'al    pha') throw new Error('Tab at the caret no longer inserts four spaces')
+  await page.keyboard.press('Control+Z')
+  if (await surface.textContent() !== 'alpha') throw new Error('Tab at the caret cannot be undone')
+  await surface.evaluate((el, text) => {
+    el.textContent = text
+    el.focus()
+    const range = document.createRange()
+    range.selectNodeContents(el)
+    window.getSelection().removeAllRanges()
+    window.getSelection().addRange(range)
+  }, longText)
+  await page.keyboard.press('Tab')
+  await page.locator('.note-editor-actions .bm-confirm').click()
+  await surface.waitFor({ state: 'hidden' })
+  const savedNoteText = await page.evaluate(async id => {
+    const { note } = await window.api.documents.readNote(id)
+    return note.blocks.filter(block => block.type === 'text').map(block => block.text).join('')
+  }, result.noteId)
+  if (savedNoteText !== longText.replace(/^/gm, '    ')) throw new Error('Saving the note lost indentation or selected text')
+
+  await page.evaluate(async () => {
+    for (const title of ['Mounted Probe Keep', 'Mounted Probe Ignore']) {
+      await window.api.documents.create({ kind: 'note', title })
+    }
+    localStorage.setItem('ignoreWarnShown', '1')
+  })
+  await page.reload()
+  await page.locator('.search[type="search"]').fill('Mounted Probe')
+  const keepCard = page.locator('.card').filter({ hasText: 'Mounted Probe Keep' })
+  const ignoreCard = page.locator('.card').filter({ hasText: 'Mounted Probe Ignore' })
+  await keepCard.waitFor()
+  await ignoreCard.waitFor()
+  await keepCard.evaluate(el => { window.retainedResourceCard = el })
+  await ignoreCard.locator('.ignore-quick-btn').click({ force: true })
+  await ignoreCard.waitFor({ state: 'detached' })
+  await page.waitForTimeout(650)
+  const ignoreKeepsMountedRows = await keepCard.evaluate(el => el === window.retainedResourceCard && el.isConnected)
+  if (!ignoreKeepsMountedRows) throw new Error('Ignoring a resource remounted an unaffected card')
+
+  console.log(JSON.stringify({ profileRoot, chromeAudit, chromeScreenshotPath, searchHit: result.searchHit, menuTexts, surfaceStyle, visibleHandles, imageState, widthBefore, widthAfter, imageCountAfterDelete, restoredState, secondUndoState, controlsScreenshotPath, screenshotPath, noteIndentCases: indentCases.map(fixture => fixture.name), ignoreKeepsMountedRows }, null, 2))
 } finally {
   await electronApp.close()
 }

@@ -117,14 +117,16 @@ test('shortcut, startup-registry and running-process discovery all use the share
         ? paths.map(path => `    App    REG_SZ    "${path}"`).join('\n')
         : paths.join('\n'),
     }) },
-    '../disk-scan': { isAutoImportBlockedPath, isAutoImportBlockedFile },
+    '../disk-scan': { isAutoImportBlockedPath, isAutoImportBlockedFile, isGuiExe: async () => true },
     '../utils/fs-safe': { isUNC: () => false },
     '../db/queries': {
       isIgnored: () => false, isBlockedDir: () => false, getResourceByPath: () => undefined,
+      getAllIgnoredPaths: () => [],
       upsertResource: data => { inserted.push(data); return data },
     },
     './steam-detector': { detectSteamGame: () => null },
     './app-icon': { hasAppIcon: async () => true },
+    './installed-apps': { discoverInstalledApps: async () => [], isIgnoredPackage: () => false },
     '../search-learning': {},
   }
   vm.runInNewContext(compiled, {

@@ -39,11 +39,11 @@ export interface Tag {
   pinned?: number
 }
 
-export function isLocalResource(resource: Pick<Resource, 'type' | 'file_path' | 'meta'>): boolean {
+export function isLocalResource(resource: { type: string; file_path: string; meta?: string }): boolean {
   if (resource.type === 'webpage' || /^https?:\/\//i.test(resource.file_path)) return false
   try {
     const meta = resource.meta ? JSON.parse(resource.meta) : null
-    return !meta?.steam_appid
+    return !meta?.steam_appid && !meta?.windows_app_id
   } catch {
     return true
   }
@@ -180,7 +180,7 @@ export function restoreMovedResource(filePath: string, fileSize: number): Resour
   `).all(fileSize, filePath) as Resource[]
 
   const matches = candidates.filter((candidate) => {
-    if (candidate.type === 'webpage') return false
+    if (!isLocalResource(candidate)) return false
     if (basename(candidate.file_path).toLocaleLowerCase() !== name) return false
     return !existsSync(candidate.file_path)
   })
@@ -230,8 +230,9 @@ export function addManualResource(data: {
   }
   const id = randomUUID()
   const now = Date.now()
-  const fileSize = getPathSize(data.file_path)
-  const relocated = restoreMovedResource(data.file_path, fileSize)
+  const local = isLocalResource(data)
+  const fileSize = local ? getPathSize(data.file_path) : 0
+  const relocated = local ? restoreMovedResource(data.file_path, fileSize) : null
   if (relocated) return { resource: relocated, existed: true }
   db.prepare(`
     INSERT INTO resources (id, type, title, file_path, cover_path, rating, note, meta, added_at, updated_at, file_size)
@@ -245,36 +246,61 @@ export function removeResource(id: string): void {
   getDb().prepare('DELETE FROM resources WHERE id = ?').run(id)
 }
 
+export function upsertInstalledApp(data: { title: string; filePath: string; appId?: string }): Resource | null {
+  const byPath = getResourceByPath(data.filePath)
+  const byId = data.appId ? getDb().prepare(`
+    SELECT id FROM resources
+    WHERE CASE WHEN json_valid(meta) THEN json_extract(meta, '$.windows_app_id') END = ? COLLATE NOCASE
+    LIMIT 1
+  `).get(data.appId) as { id: string } | undefined : undefined
+  let existing = byPath || (byId ? getResourceById(byId.id) : null)
+  if (!existing) {
+    const added = addManualResource({
+      type: 'app', title: data.title, file_path: data.filePath,
+      meta: data.appId ? JSON.stringify({ windows_app_id: data.appId }) : undefined,
+      skipDirTags: !!data.appId,
+    })
+    if (!added.existed) return added.resource
+    existing = added.resource
+  }
+  const updates: Partial<Resource> = {}
+  if (existing.file_path.toLowerCase() !== data.filePath.toLowerCase()) updates.file_path = data.filePath
+  if (data.appId) {
+    let meta: Record<string, unknown> = {}
+    try {
+      const value = JSON.parse(existing.meta || '{}')
+      if (value && typeof value === 'object' && !Array.isArray(value)) meta = value
+    } catch { /* replace unusable metadata with the registered launch identity */ }
+    if (meta.windows_app_id !== data.appId) updates.meta = JSON.stringify({ ...meta, windows_app_id: data.appId })
+  }
+  const executable = basename(existing.file_path).toLowerCase()
+  if (!existing.user_modified && (existing.title.toLowerCase() === executable || existing.title.toLowerCase() === executable.replace(/\.exe$/, ''))
+    && existing.title !== data.title) updates.title = data.title
+  if (existing.missing_at) updates.missing_at = 0
+  if (!Object.keys(updates).length) return null
+  updateResource(existing.id, updates)
+  return getResourceById(existing.id)
+}
+
 /** 撤销忽略：将完整资源数据（含标签）写回数据库 */
 export function restoreResource(resource: Resource): Resource | null {
   const db = getDb()
-  // 优先 INSERT OR IGNORE（不触发级联删除）
-  // 若 INSERT 被跳过（监视器在 ignore→undo 窗口内以新 UUID 重新探测到同路径文件），
-  // 则通过 UPDATE 按 file_path 还原快照数据，避免 INSERT OR REPLACE 的级联删除风险。
-  const info = db.prepare(`
-    INSERT OR IGNORE INTO resources
-      (id, type, title, file_path, cover_path, rating, note, meta, added_at, updated_at, open_count, total_run_time, last_run_at, file_size)
-    VALUES
-      (@id, @type, @title, @file_path, @cover_path, @rating, @note, @meta, @added_at, @updated_at, @open_count, @total_run_time, @last_run_at, @file_size)
-  `).run({ ...resource, file_size: resource.file_size ?? getPathSize(resource.file_path) })
-  if (info.changes === 0) {
-    // 行已存在（监视器抢先插入）：UPDATE 还原快照，保留 resource_tags 不动（避免级联删除）
-    db.prepare(`
-      UPDATE resources SET
-        id=@id, type=@type, title=@title, cover_path=@cover_path, rating=@rating,
-        note=@note, meta=@meta, added_at=@added_at, updated_at=@updated_at,
-        open_count=@open_count, total_run_time=@total_run_time, last_run_at=@last_run_at,
-        file_size=@file_size
-      WHERE file_path=@file_path
-    `).run({ ...resource, file_size: resource.file_size ?? getPathSize(resource.file_path) })
-  }
-  if (Array.isArray((resource as any).tags)) {
-    for (const tag of (resource as any).tags as Array<{ id: number; name: string; source?: string }>) {
+  return db.transaction(() => {
+    const existing = getResourceByPath(resource.file_path)
+    const id = existing?.id ?? resource.id
+    const columns = ['type', 'title', 'file_path', 'cover_path', 'rating', 'note', 'meta', 'added_at', 'updated_at',
+      'open_count', 'total_run_time', 'last_run_at', 'file_size', 'pinned', 'user_modified', 'stat_paused',
+      'is_private', 'private_at', 'missing_at', 'last_path_check_at', 'pin_order', 'pin_group_id', 'in_quickpanel']
+      .filter(key => Object.hasOwn(resource, key))
+    db.prepare(`INSERT INTO resources (id, ${columns.join(', ')}) VALUES (@id, ${columns.map(key => `@${key}`).join(', ')})
+      ON CONFLICT(id) DO UPDATE SET ${columns.map(key => `${key}=excluded.${key}`).join(', ')}`
+    ).run({ ...resource, id })
+    for (const tag of resource.tags ?? []) {
       db.prepare('INSERT OR IGNORE INTO tags (id, name) VALUES (?, ?)').run(tag.id, tag.name)
-      db.prepare('INSERT OR IGNORE INTO resource_tags (resource_id, tag_id, source, assigned_at) VALUES (?, ?, ?, ?)').run(resource.id, tag.id, tag.source ?? 'manual', Date.now())
+      db.prepare('INSERT OR IGNORE INTO resource_tags (resource_id, tag_id, source, assigned_at) VALUES (?, ?, ?, ?)').run(id, tag.id, tag.source ?? 'manual', Date.now())
     }
-  }
-  return getResourceById(resource.id)
+    return getResourceById(id)
+  })()
 }
 
 export function isIgnored(filePath: string): boolean {
@@ -291,7 +317,7 @@ export function getAllIgnoredPaths(): string[] {
 }
 
 export function removeIgnoredPath(filePath: string): void {
-  getDb().prepare('DELETE FROM ignored_paths WHERE path = ?').run(filePath)
+  getDb().prepare('DELETE FROM ignored_paths WHERE path = ?').run(filePath.toLowerCase())
 }
 
 export function removeResourceByPath(filePath: string): void {
@@ -322,7 +348,7 @@ function removeOrphanTags(): void {
 export function cleanupResources(mode: ResourceCleanupMode): ResourceCleanupResult {
   const db = getDb()
   const missingResourceIds = getAllResources()
-    .filter(resource => isLocalPath(resource.file_path) && !existsSync(resource.file_path))
+    .filter(resource => isLocalResource(resource) && !existsSync(resource.file_path))
     .map(resource => resource.id)
   const missingIgnoredPaths = getAllIgnoredPaths()
     .filter(filePath => isLocalPath(filePath) && !existsSync(filePath))

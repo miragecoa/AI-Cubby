@@ -744,6 +744,16 @@ export default {
     },
   },
   addModal: {
+    installed: {
+      title: '已安装应用',
+      search: '搜索已安装应用',
+      refresh: '刷新应用列表',
+      loading: '正在读取已安装应用…',
+      empty: '未找到已安装应用',
+      noMatch: '没有匹配的应用',
+      loadFailed: '读取应用列表失败，请刷新重试。',
+      importFailed: '导入失败，请刷新列表后重试。',
+    },
     tabs: {
       document: '新建文档',
       webpage: '网页',

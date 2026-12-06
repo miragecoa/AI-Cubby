@@ -7,10 +7,12 @@ import { execFile, exec } from 'child_process'
 import { join, dirname, extname, basename, normalize, relative } from 'path'
 import { domainToASCII } from 'url'
 import { isUNC } from '../utils/fs-safe'
+import { readBrowserBookmarksInBackground, syncBrowserBookmarks } from '../bookmark-sync'
+import { discoverInstalledApps, launchRegisteredApp, type InstalledApp } from '../monitor/installed-apps'
 import type { MainWindowState } from '../main-window-state'
 import {
   getAllResources, getResourcePage, getResourceById, updateResource, removeResource,
-  addManualResource, getResourceByPath, recordProcessStart, restoreResource,
+  addManualResource, getResourceByPath, recordProcessStart, restoreResource, upsertInstalledApp,
   getAllTags, getTagsForType, getAllTagsForManage, updateTagName, setTagPinned, createTag, removeTag, touchTag, addTagToResource, removeTagFromResource,
   searchResources, getSetting, setSetting, setShowDirTags, reFetchDirTags,
   addIgnoredPath, getAllIgnoredPaths, removeIgnoredPath, removeResourceByPath,
@@ -1001,7 +1003,9 @@ export function registerIpcHandlers(getWindowState: (win: BrowserWindow) => Main
   ipcMain.handle('files:openPath', async (_e, filePath: string, meta?: string, resourceId?: string, searchQuery?: string) => {
     incLaunchCount()
     const m = meta ? (() => { try { return JSON.parse(meta) } catch { return null } })() : null
-    if (m?.steam_appid) {
+    if (m?.windows_app_id) {
+      await launchRegisteredApp(m.windows_app_id)
+    } else if (m?.steam_appid) {
       // Steam 游戏：通过 steam:// 协议启动（确保走 Steam 客户端）
       shell.openExternal(`steam://rungameid/${m.steam_appid}`).catch(() => { })
     } else if (m?.lnk_args) {
@@ -1329,7 +1333,32 @@ export function registerIpcHandlers(getWindowState: (win: BrowserWindow) => Main
   ipcMain.handle('monitor:running', () => getRunningSessions())
   ipcMain.handle('monitor:kill', (_e, resourceId: string) => { killRunningResource(resourceId); return true })
 
-  // 立即扫描：Recent/Desktop .lnk + 运行中进程，返回所有新增/更新的资源
+  // The renderer selects from the enumerated catalog; it does not supply launch metadata.
+  let installedCatalog = new Map<string, InstalledApp>()
+  ipcMain.handle('monitor:listInstalledApps', async () => {
+    const apps = await discoverInstalledApps()
+    installedCatalog = new Map(apps.map(app => [app.appId ?? app.filePath, app]))
+    return apps.sort((a, b) => a.title.localeCompare(b.title)).map(app => ({
+      key: app.appId ?? app.filePath, title: app.title, appId: app.appId,
+    }))
+  })
+  ipcMain.handle('monitor:importInstalledApps', async (_e, keys: string[]) => {
+    if (!Array.isArray(keys) || keys.length > installedCatalog.size || keys.some(key => typeof key !== 'string')) {
+      throw new Error('Invalid application selection')
+    }
+    const apps = [...new Set(keys)].map(key => installedCatalog.get(key))
+    if (apps.some(app => !app)) throw new Error('Application list changed; refresh and try again')
+    const resources = []
+    for (const app of apps) {
+      if (!app) continue
+      const resource = upsertInstalledApp(app) ?? getResourceByPath(app.filePath)
+      if (resource) resources.push(resource)
+      await new Promise(resolve => setTimeout(resolve, 12))
+    }
+    return resources
+  })
+
+  // 立即扫描：快捷方式、系统应用清单和运行中进程
   ipcMain.handle('monitor:scanNow', async () => {
     const [lnkResults, processResults] = await Promise.all([scanRecentFolder(), scanProcesses()])
     return [...lnkResults, ...processResults]
@@ -1530,39 +1559,9 @@ public class WH { [DllImport("user32.dll")] public static extern bool SetWindowP
     } catch { return null }
   })
 
-  ipcMain.handle('webpage:importChromeBookmarks', () => {
-    const localAppData = process.env.LOCALAPPDATA || ''
-    return readBrowserBookmarks(join(localAppData, 'Google', 'Chrome', 'User Data'))
-  })
-
-  ipcMain.handle('webpage:importBrowserBookmarks', () => {
-    const localAppData = process.env.LOCALAPPDATA || ''
-    const appData = process.env.APPDATA || ''
-    const sources = [
-      // 国际主流
-      readBrowserBookmarks(join(localAppData, 'Google', 'Chrome', 'User Data')),
-      readBrowserBookmarks(join(localAppData, 'Microsoft', 'Edge', 'User Data')),
-      readBrowserBookmarks(join(localAppData, 'BraveSoftware', 'Brave-Browser', 'User Data')),
-      readBrowserBookmarks(join(localAppData, 'Vivaldi', 'User Data')),
-      readBrowserBookmarks(join(appData, 'Opera Software', 'Opera Stable')),
-      // 国内主流
-      readBrowserBookmarks(join(localAppData, '360Chrome', 'Chrome', 'User Data')),
-      readBrowserBookmarks(join(localAppData, '360ChromeX', 'Chrome', 'User Data')),
-      readBrowserBookmarks(join(appData, '360se6', 'User Data')),
-      readBrowserBookmarks(join(localAppData, 'Tencent', 'QQBrowser', 'User Data')),
-      readBrowserBookmarks(join(localAppData, 'CentBrowser', 'User Data')),
-      readBrowserBookmarks(join(appData, 'SogouExplorer', 'Webkit')),
-    ]
-    // Merge, deduplicate by URL
-    const seen = new Set<string>()
-    const merged: Array<{ name: string; url: string; folder: string }> = []
-    for (const list of sources) {
-      for (const b of list) {
-        if (!seen.has(b.url)) { merged.push(b); seen.add(b.url) }
-      }
-    }
-    return merged
-  })
+  ipcMain.handle('webpage:importChromeBookmarks', () => readBrowserBookmarksInBackground(true))
+  ipcMain.handle('webpage:importBrowserBookmarks', () => readBrowserBookmarksInBackground())
+  ipcMain.handle('webpage:syncBrowserBookmarks', () => syncBrowserBookmarks())
 
   ipcMain.handle('webpage:importBookmarksHtml', async () => {
     const win = BrowserWindow.getFocusedWindow()
@@ -1657,63 +1656,4 @@ function parseBookmarksHtml(html: string): Array<{ name: string; url: string; fo
     }
   }
   return results
-}
-
-function readBrowserBookmarks(baseDir: string): Array<{ name: string; url: string; folder: string }> {
-  if (!existsSync(baseDir)) return []
-  const results: Array<{ name: string; url: string; folder: string }> = []
-
-  // Opera 等浏览器的 Bookmarks 直接在根目录，先尝试
-  const rootBookmarks = join(baseDir, 'Bookmarks')
-  if (existsSync(rootBookmarks)) {
-    try {
-      const data = JSON.parse(readFileSync(rootBookmarks, 'utf8'))
-      const roots = data.roots || {}
-      for (const key of ['bookmark_bar', 'other', 'synced']) {
-        if (roots[key]) flattenBookmarks(roots[key], '', results)
-      }
-      if (results.length > 0) return results
-    } catch { /* fallthrough to profile scan */ }
-  }
-
-  // Chromium 标准: Default / Profile N 子目录
-  const profiles = ['Default']
-  try {
-    for (const d of readdirSync(baseDir)) {
-      if (d.startsWith('Profile ')) profiles.push(d)
-    }
-  } catch { /* ignore */ }
-  for (const profile of profiles) {
-    const bookmarksPath = join(baseDir, profile, 'Bookmarks')
-    if (!existsSync(bookmarksPath)) continue
-    try {
-      const data = JSON.parse(readFileSync(bookmarksPath, 'utf8'))
-      const roots = data.roots || {}
-      for (const key of ['bookmark_bar', 'other', 'synced']) {
-        if (roots[key]) flattenBookmarks(roots[key], '', results)
-      }
-      break  // Use first profile that has bookmarks
-    } catch { continue }
-  }
-  return results
-}
-
-function flattenBookmarks(
-  node: any,
-  parentFolder: string,
-  out: Array<{ name: string; url: string; folder: string }>
-): void {
-  if (!node) return
-  if (node.type === 'url' && node.url) {
-    // URL 节点用父级文件夹路径，不包含自身名称
-    out.push({ name: node.name || '', url: node.url, folder: parentFolder })
-    return
-  }
-  // 文件夹节点：拼接路径传给子节点
-  const folder = parentFolder ? `${parentFolder}/${node.name}` : (node.name || '')
-  if (node.children) {
-    for (const child of node.children) {
-      flattenBookmarks(child, folder, out)
-    }
-  }
 }

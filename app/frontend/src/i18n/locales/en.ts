@@ -744,6 +744,16 @@ export default {
     },
   },
   addModal: {
+    installed: {
+      title: 'Installed apps',
+      search: 'Search installed apps',
+      refresh: 'Refresh app list',
+      loading: 'Finding installed apps…',
+      empty: 'No installed apps found',
+      noMatch: 'No matching apps',
+      loadFailed: 'Could not load apps. Refresh to try again.',
+      importFailed: 'Could not import apps. Refresh the list and try again.',
+    },
     tabs: {
       document: 'New document',
       webpage: 'Webpage',
