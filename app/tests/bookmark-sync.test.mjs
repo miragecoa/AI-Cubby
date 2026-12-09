@@ -15,7 +15,7 @@ function load(path, mocks = {}, globals = {}) {
   const source = transformSync(readFileSync(new URL(path, import.meta.url), 'utf8'), { loader: 'ts', format: 'cjs' }).code
   vm.runInNewContext(source, {
     module, exports: module.exports, process: { env: { LOCALAPPDATA: 'C:/local', APPDATA: 'C:/roaming' } },
-    __dirname: 'C:/worker', AbortController, console, setTimeout, clearTimeout,
+    __dirname: 'C:/worker', URL, AbortController, console, setTimeout, clearTimeout,
     require: name => Object.hasOwn(mocks, name) ? mocks[name] : require(name), ...globals,
   })
   return module.exports
@@ -194,6 +194,37 @@ test('a resource removed during import is not sent back in a stale batch', async
     assert.equal(batches[0].some(resource => resource.id === 'saved'), false)
     assert.equal(batches[0].some(resource => resource.id === 'new'), true)
   } finally { fixture.module.stopDailyBookmarkSync() }
+})
+
+test('the bookmark switch cancels automatic work but allows manual import and persists across startup', async () => {
+  const { module, settings, resources, timers, workers, hold } = syncFixture()
+  const batches = []
+  const start = () => module.startDailyBookmarkSync(rows => batches.push(rows))
+  settings.set('autoSyncBrowserBookmarks', 'false')
+  start()
+  try {
+    assert.equal(timers.length, 0)
+    assert.equal(workers.length, 0)
+    settings.set('autoSyncBrowserBookmarks', 'true')
+    module.updateDailyBookmarkSync()
+    hold(true)
+    const automatic = timers.at(-1).callback()
+    assert.equal(workers.length, 1)
+    settings.set('autoSyncBrowserBookmarks', 'false')
+    module.updateDailyBookmarkSync()
+    assert.equal(workers[0].terminated, true)
+    hold(false)
+    const manual = module.syncBrowserBookmarks()
+    await automatic
+    assert.equal(settings.has('browserBookmarksLastSyncAt'), false)
+    assert.equal((await manual).added, 1)
+    assert.equal(timers.length, 1, 'cancellation must not restart the background timer')
+    assert.equal(resources.size, 2)
+    assert.equal(batches.length, 1)
+    module.stopDailyBookmarkSync()
+    start()
+    assert.equal(timers.length, 1, 'restart must respect the stored opt-out')
+  } finally { module.stopDailyBookmarkSync() }
 })
 
 test('reader failure and quit cancellation never mark a partial sync as successful', async () => {

@@ -7,7 +7,7 @@ import { execFile, exec } from 'child_process'
 import { join, dirname, extname, basename, normalize, relative } from 'path'
 import { domainToASCII } from 'url'
 import { isUNC } from '../utils/fs-safe'
-import { readBrowserBookmarksInBackground, syncBrowserBookmarks } from '../bookmark-sync'
+import { readBrowserBookmarksInBackground, syncBrowserBookmarks, updateDailyBookmarkSync } from '../bookmark-sync'
 import { discoverInstalledApps, launchRegisteredApp, type InstalledApp } from '../monitor/installed-apps'
 import type { MainWindowState } from '../main-window-state'
 import {
@@ -973,6 +973,7 @@ export function registerIpcHandlers(getWindowState: (win: BrowserWindow) => Main
   ipcMain.handle('settings:set', (_e, key: string, value: string) => {
     setSetting(key, value)
     if (key === 'monitorEnabled') setMonitorEnabled(value !== 'false')
+    if (key === 'autoSyncBrowserBookmarks') updateDailyBookmarkSync()
     if (key === 'autoDirTag') {
       setShowDirTags(value !== 'false')
       webContents.getAllWebContents().forEach(wc => {

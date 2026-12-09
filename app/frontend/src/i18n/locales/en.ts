@@ -73,6 +73,8 @@ export default {
       autoStartDesc: 'Automatically start in the background when logging in to Windows',
       showOnStart: 'Show window on startup',
       showOnStartDesc: 'Default off: stay silently in tray; enable to show the main window on startup',
+      autoSyncBrowserBookmarks: 'Sync browser bookmarks automatically',
+      autoSyncBrowserBookmarksDesc: 'Sync daily when automatic capture is on. Turning this off keeps existing bookmarks and still allows manual import.',
       autoDirTag: 'Auto-tag by folder',
       autoDirTagDesc: 'When importing files, automatically tag them with their parent folder name for easy project-based browsing',
       reFetchDirTags: 'Re-fetch',

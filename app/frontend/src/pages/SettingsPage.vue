@@ -99,6 +99,20 @@
 
         <div class="setting-row">
           <div class="setting-info">
+            <div class="setting-label">{{ t('settings.monitor.autoSyncBrowserBookmarks') }}</div>
+            <div class="setting-desc">{{ t('settings.monitor.autoSyncBrowserBookmarksDesc') }}</div>
+          </div>
+          <button type="button" role="switch" class="toggle"
+            :aria-label="t('settings.monitor.autoSyncBrowserBookmarks')"
+            :aria-checked="settingsStore.autoSyncBrowserBookmarks"
+            :class="{ on: settingsStore.autoSyncBrowserBookmarks }"
+            @click="settingsStore.setAutoSyncBrowserBookmarks(!settingsStore.autoSyncBrowserBookmarks)">
+            <span class="toggle-thumb" />
+          </button>
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-info">
             <div class="setting-label">{{ t('settings.monitor.autoStart') }}</div>
             <div class="setting-desc">{{ t('settings.monitor.autoStartDesc') }}</div>
           </div>

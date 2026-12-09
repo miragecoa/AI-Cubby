@@ -341,6 +341,7 @@ function migrateSidebarNavOrder(nav: SidebarNavConfig[]): { nav: SidebarNavConfi
 
 export const useSettingsStore = defineStore('settings', () => {
   const monitorEnabled = ref(true)
+  const autoSyncBrowserBookmarks = ref(true)
   const autostartEnabled = ref(false)
   const zoom = ref(1.5)
   const viewModeByType = ref<Record<string, string>>({})
@@ -378,8 +379,9 @@ export const useSettingsStore = defineStore('settings', () => {
 
   async function load() {
     if (loaded.value) return
-    const [monitorVal, autostartVal, zoomVal, navVal, pageSizeVal, thumbnailSizeVal, resSortVal, tagSortVal, collapsedVal, fileExtVal, autoUpdateVal, viewModeByTypeVal, cardZoomByTypeVal, listColVal, appTitleVal, offlineModeVal, themeVal, showOnAutoStartVal, hotkeyWakeVal, hotkeyClipboardVal, hotkeyPinboardVal, langVal, consentVal, customCatVal, autoDirTagVal, themeIdVal, paletteIdVal, brightnessModeVal, brightnessLevelVal, glassEnabledVal, glassOpacityVal, cardDisplayVal, listDisplayVal, updateChannelVal] = await Promise.all([
+    const [monitorVal, autoSyncBookmarksVal, autostartVal, zoomVal, navVal, pageSizeVal, thumbnailSizeVal, resSortVal, tagSortVal, collapsedVal, fileExtVal, autoUpdateVal, viewModeByTypeVal, cardZoomByTypeVal, listColVal, appTitleVal, offlineModeVal, themeVal, showOnAutoStartVal, hotkeyWakeVal, hotkeyClipboardVal, hotkeyPinboardVal, langVal, consentVal, customCatVal, autoDirTagVal, themeIdVal, paletteIdVal, brightnessModeVal, brightnessLevelVal, glassEnabledVal, glassOpacityVal, cardDisplayVal, listDisplayVal, updateChannelVal] = await Promise.all([
       window.api.settings.get('monitorEnabled'),
+      window.api.settings.get('autoSyncBrowserBookmarks'),
       window.api.loginItem.get(),
       window.api.settings.get('zoom'),
       window.api.settings.get('sidebarNav'),
@@ -415,6 +417,7 @@ export const useSettingsStore = defineStore('settings', () => {
       window.api.settings.get('updateChannel'),
     ])
     monitorEnabled.value = monitorVal !== 'false'
+    autoSyncBrowserBookmarks.value = autoSyncBookmarksVal !== 'false'
     autostartEnabled.value = autostartVal
     zoom.value = zoomVal ? parseFloat(zoomVal) : 1.5
     window.api.app.setZoom(zoom.value)
@@ -535,6 +538,11 @@ export const useSettingsStore = defineStore('settings', () => {
   async function setMonitor(enabled: boolean) {
     monitorEnabled.value = enabled
     await window.api.settings.set('monitorEnabled', String(enabled))
+  }
+
+  async function setAutoSyncBrowserBookmarks(enabled: boolean) {
+    await window.api.settings.set('autoSyncBrowserBookmarks', String(enabled))
+    autoSyncBrowserBookmarks.value = enabled
   }
 
   async function setAutostart(enabled: boolean) {
@@ -964,5 +972,5 @@ export const useSettingsStore = defineStore('settings', () => {
     ])
   }
 
-  return { monitorEnabled, autostartEnabled, zoom, viewModeByType, cardZoomByType, sidebarNav, pageSize, thumbnailSize, setPageSize, setThumbnailSize, resourceSort, tagSort, sidebarCollapsed, showFileExt, autoUpdate, autoDirTag, listColumns, appTitle, offlineMode, showOnAutoStart, hotkeyWake, hotkeyClipboard, hotkeyPinboard, themeVars, language, customCategories, activeThemeId, isSmartTheme, paletteId, brightnessMode, brightnessLevel, glassEnabled, glassOpacity, cardDisplay, updateChannel, load, setMonitor, setAutostart, setZoom, getCardZoom, setCardZoom, setResourceSort, setTagSort, setSidebarNav, setSidebarCollapsed, setShowFileExt, setAutoUpdate, setAutoDirTag, getViewMode, setViewMode, setListColumns, setAppTitle, setOfflineMode, setShowOnAutoStart, setHotkeyWake, setHotkeyClipboard, setHotkeyPinboard, setTheme, setSmartTheme, setPaletteMode, setBrightnessLevel, setGlassEnabled, setGlassOpacity, setLanguage, addCustomCategory, renameCustomCategory, removeCustomCategory, resetToDefaults, setCardDisplay, listDisplay, setListDisplay, setUpdateChannel }
+  return { monitorEnabled, autoSyncBrowserBookmarks, setAutoSyncBrowserBookmarks, autostartEnabled, zoom, viewModeByType, cardZoomByType, sidebarNav, pageSize, thumbnailSize, setPageSize, setThumbnailSize, resourceSort, tagSort, sidebarCollapsed, showFileExt, autoUpdate, autoDirTag, listColumns, appTitle, offlineMode, showOnAutoStart, hotkeyWake, hotkeyClipboard, hotkeyPinboard, themeVars, language, customCategories, activeThemeId, isSmartTheme, paletteId, brightnessMode, brightnessLevel, glassEnabled, glassOpacity, cardDisplay, updateChannel, load, setMonitor, setAutostart, setZoom, getCardZoom, setCardZoom, setResourceSort, setTagSort, setSidebarNav, setSidebarCollapsed, setShowFileExt, setAutoUpdate, setAutoDirTag, getViewMode, setViewMode, setListColumns, setAppTitle, setOfflineMode, setShowOnAutoStart, setHotkeyWake, setHotkeyClipboard, setHotkeyPinboard, setTheme, setSmartTheme, setPaletteMode, setBrightnessLevel, setGlassEnabled, setGlassOpacity, setLanguage, addCustomCategory, renameCustomCategory, removeCustomCategory, resetToDefaults, setCardDisplay, listDisplay, setListDisplay, setUpdateChannel }
 })
