@@ -1221,24 +1221,167 @@
               </button>
             </div>
           </div>
-          <p v-if="noteSyncError" class="note-sync-error" role="alert">{{ noteSyncError }}</p>
-          <div class="note-editor-body">
-            <div
-              ref="noteSurfaceRef"
-              class="note-editor-surface"
-              contenteditable="true"
-              spellcheck="false"
-              @beforeinput="captureNoteUndoSnapshot"
-              @input="markNoteDirty"
-              @keydown="handleNoteKeydown"
-              @paste="handleNotePaste"
-              @drop.prevent="handleNoteDrop"
-              @dragover.prevent
-              @click="handleNoteSurfaceClick"
-              @dblclick.capture.prevent.stop="handleNoteSurfaceDoubleClick"
-              @dragstart="handleNoteDragStart"
-              @mousedown="handleNoteSurfaceMouseDown"
-            />
+          <div class="note-editor-subbar">
+            <div class="note-subbar-left">
+              <button
+                type="button"
+                class="note-outline-toggle"
+                :class="{ active: noteOutlineOpen }"
+                :title="t('library.documents.outlineToggle')"
+                :aria-expanded="noteOutlineOpen"
+                data-testid="note-outline-toggle"
+                @click="toggleNoteOutline"
+              >
+                <ListTree :size="15" />
+                <span>{{ t('library.documents.outline') }}</span>
+                <span v-if="noteOutlineItems.length > 0" class="note-outline-count">{{ noteOutlineItems.length }}</span>
+              </button>
+              <span class="note-subbar-sep" aria-hidden="true" />
+              <div class="note-heading-group" role="group" :aria-label="t('library.documents.outline')">
+                <button
+                  type="button"
+                  class="note-heading-btn"
+                  :class="{ active: noteActiveHeadingLevel === 1 }"
+                  :title="t('library.documents.heading1Hint')"
+                  data-testid="note-heading-h1"
+                  @mousedown.prevent
+                  @click="applyNoteHeading(1)"
+                >H1</button>
+                <button
+                  type="button"
+                  class="note-heading-btn"
+                  :class="{ active: noteActiveHeadingLevel === 2 }"
+                  :title="t('library.documents.heading2Hint')"
+                  data-testid="note-heading-h2"
+                  @mousedown.prevent
+                  @click="applyNoteHeading(2)"
+                >H2</button>
+                <button
+                  type="button"
+                  class="note-heading-btn"
+                  :class="{ active: noteActiveHeadingLevel === 3 }"
+                  :title="t('library.documents.heading3Hint')"
+                  data-testid="note-heading-h3"
+                  @mousedown.prevent
+                  @click="applyNoteHeading(3)"
+                >H3</button>
+              </div>
+            </div>
+            <div class="note-search-box" :class="{ 'has-query': !!noteSearchQuery, 'no-match': !!noteSearchQuery.trim() && noteSearchMatches.length === 0 }">
+              <Search :size="14" class="note-search-icon" />
+              <input
+                ref="noteSearchInputRef"
+                v-model="noteSearchQuery"
+                type="text"
+                class="note-search-input"
+                :placeholder="t('library.documents.searchPlaceholder')"
+                :aria-label="t('library.documents.searchPlaceholder')"
+                data-testid="note-search-input"
+                @keydown="handleNoteSearchKeydown"
+              />
+              <span
+                v-if="noteSearchQuery.trim()"
+                class="note-search-count"
+                data-testid="note-search-count"
+              >
+                {{ noteSearchMatches.length > 0 ? `${noteSearchIndex + 1} / ${noteSearchMatches.length}` : t('library.documents.searchNoMatch') }}
+              </span>
+              <button
+                v-if="noteSearchQuery.trim()"
+                type="button"
+                class="note-search-nav-btn"
+                :disabled="noteSearchMatches.length === 0"
+                :title="t('library.documents.searchPrev')"
+                :aria-label="t('library.documents.searchPrev')"
+                data-testid="note-search-prev"
+                @click="stepNoteSearch(-1)"
+              ><ChevronUp :size="14" /></button>
+              <button
+                v-if="noteSearchQuery.trim()"
+                type="button"
+                class="note-search-nav-btn"
+                :disabled="noteSearchMatches.length === 0"
+                :title="t('library.documents.searchNext')"
+                :aria-label="t('library.documents.searchNext')"
+                data-testid="note-search-next"
+                @click="stepNoteSearch(1)"
+              ><ChevronDown :size="14" /></button>
+              <button
+                v-if="noteSearchQuery"
+                type="button"
+                class="note-search-nav-btn"
+                :title="t('library.documents.searchClear')"
+                :aria-label="t('library.documents.searchClear')"
+                data-testid="note-search-clear"
+                @click="clearNoteSearch(true)"
+              ><X :size="13" /></button>
+            </div>
+          </div>
+          <div class="note-editor-workspace">
+            <aside v-if="noteOutlineOpen" class="note-outline-sidebar" data-testid="note-outline-sidebar" :aria-label="t('library.documents.outlineTitle')">
+              <div class="note-outline-head">
+                <span class="note-outline-head-title">{{ t('library.documents.outlineTitle') }}</span>
+                <button
+                  type="button"
+                  class="note-outline-collapse-btn"
+                  :title="t('library.documents.outlineCollapse')"
+                  :aria-label="t('library.documents.outlineCollapse')"
+                  @click="toggleNoteOutline"
+                ><PanelLeftClose :size="15" /></button>
+              </div>
+              <div class="note-outline-list">
+                <template v-if="noteOutlineItems.length > 0">
+                  <button
+                    v-for="item in noteOutlineItems"
+                    :key="item.id"
+                    type="button"
+                    class="note-outline-item"
+                    :class="[`level-${item.level}`, { active: noteActiveOutlineId === item.id, 'has-hit': !!noteSectionMatchCounts[item.id] }]"
+                    :title="item.title"
+                    data-testid="note-outline-item"
+                    @click="jumpToNoteOutline(item)"
+                  >
+                    <span class="note-outline-item-text">{{ item.title }}</span>
+                    <span v-if="noteSectionMatchCounts[item.id]" class="note-outline-hit-badge">{{ noteSectionMatchCounts[item.id] }}</span>
+                  </button>
+                </template>
+                <div v-else class="note-outline-empty">
+                  <div class="note-outline-empty-title">{{ t('library.documents.outlineEmpty') }}</div>
+                  <p class="note-outline-empty-hint">{{ t('library.documents.outlineEmptyHint') }}</p>
+                </div>
+              </div>
+              <div class="note-outline-footer">
+                <button
+                  type="button"
+                  class="note-outline-add-btn"
+                  data-testid="note-outline-add"
+                  @click="addNewNoteChapter"
+                >
+                  <Plus :size="14" />
+                  <span>{{ t('library.documents.addChapter') }}</span>
+                </button>
+              </div>
+            </aside>
+            <div ref="noteBodyRef" class="note-editor-body" @scroll="handleNoteBodyScroll" @wheel.passive="clearPinnedOutlineJump" @pointerdown="clearPinnedOutlineJump">
+              <div
+                ref="noteSurfaceRef"
+                class="note-editor-surface"
+                contenteditable="true"
+                spellcheck="false"
+                @beforeinput="captureNoteUndoSnapshot"
+                @input="handleNoteInput"
+                @keydown="handleNoteKeydown"
+                @keyup="syncNoteCursorContext"
+                @mouseup="syncNoteCursorContext"
+                @paste="handleNotePaste"
+                @drop.prevent="handleNoteDrop"
+                @dragover.prevent
+                @click="handleNoteSurfaceClick"
+                @dblclick.capture.prevent.stop="handleNoteSurfaceDoubleClick"
+                @dragstart="handleNoteDragStart"
+                @mousedown="handleNoteSurfaceMouseDown"
+              />
+            </div>
           </div>
         </div>
       </div>
@@ -1831,6 +1974,27 @@
 <script setup lang="ts">
 import { ref, computed, watch, onMounted, onUnmounted, reactive, nextTick, shallowRef } from 'vue'
 import { runInSlices, sortInSlices } from '../utils/work-slices'
+import { ListTree, PanelLeftClose, Search, ChevronUp, ChevronDown, X, Plus } from '@lucide/vue'
+import {
+  countSectionMatches,
+  parseHeadingLine,
+  type NoteOutlineItem,
+  type NoteSearchMatch,
+} from '../utils/note-outline'
+import {
+  applyHeadingLevelToCurrentLine,
+  applyNoteSearchHighlights,
+  clearNoteHighlights,
+  createRangeFromOffsets,
+  flashNoteJumpHighlight,
+  getActiveLineAtCaret,
+  getRangeClientTop,
+  insertNewSectionHeading,
+  scanNoteSurface,
+  scrollRangeIntoBody,
+  searchNoteSurface,
+  type NoteSurfaceScan,
+} from '../utils/note-dom'
 import { useI18n } from 'vue-i18n'
 import { useResourceStore } from '../stores/resources'
 import type { Resource, ResourceType } from '../stores/resources'
@@ -1980,8 +2144,23 @@ const noteEditor = reactive({
   selectedImageAlign: 'left' as 'left' | 'right' | 'inline',
 })
 const noteSurfaceRef = ref<HTMLElement | null>(null)
-const noteSyncBusy = ref(false)
-const noteSyncError = ref('')
+const noteBodyRef = ref<HTMLElement | null>(null)
+const noteSearchInputRef = ref<HTMLInputElement | null>(null)
+const NOTE_OUTLINE_PREF_KEY = 'noteOutlineExpandedV1'
+const noteOutlineOpen = ref(false)
+const noteOutlineItems = ref<NoteOutlineItem[]>([])
+const noteActiveOutlineId = ref('')
+const noteActiveHeadingLevel = ref<0 | 1 | 2 | 3>(0)
+const noteSearchQuery = ref('')
+const noteSearchMatches = ref<NoteSearchMatch[]>([])
+const noteSearchIndex = ref(-1)
+const noteSectionMatchCounts = computed(() => countSectionMatches(noteOutlineItems.value, noteSearchMatches.value))
+let noteStructureTimer: ReturnType<typeof setTimeout> | null = null
+let noteJumpHighlightTimer: ReturnType<typeof setTimeout> | null = null
+let noteScrollSpyRaf: number | null = null
+let noteScrollSpyLockUntil = 0
+let notePinnedOutlineId = ''
+let lastNoteScan: NoteSurfaceScan | null = null
 let noteDragImageId = ''
 let noteResizeState: { id: string; startX: number; startWidth: number; corner: 'nw' | 'ne' | 'sw' | 'se' } | null = null
 const NOTE_UNDO_LIMIT = 80
@@ -3069,6 +3248,35 @@ function heatMenuShowInFolder() {
 }
 
 function onKeyDown(e: KeyboardEvent) {
+  if (noteEditor.show) {
+    const key = e.key.toLowerCase()
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && key === 'f') {
+      e.preventDefault()
+      focusNoteSearch()
+      return
+    }
+    if ((e.ctrlKey || e.metaKey) && e.shiftKey && key === 'o') {
+      e.preventDefault()
+      toggleNoteOutline()
+      return
+    }
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && key === 's') {
+      e.preventDefault()
+      void saveLocalNote()
+      return
+    }
+    if (e.key === 'Escape') {
+      if (noteEditor.previewImage) {
+        noteEditor.previewImage = ''
+        return
+      }
+      if (noteSearchQuery.value) {
+        clearNoteSearch(true)
+        return
+      }
+    }
+    return
+  }
   if (e.key === 'Escape') {
     if (batchMode.value) { exitBatchMode(); return }
     selectedId.value = null
@@ -3945,6 +4153,7 @@ onUnmounted(() => {
   if (_trayHintTimer) clearTimeout(_trayHintTimer)
   if (iconWarmupTimer) clearTimeout(iconWarmupTimer)
   if (_contentSearchTimer) clearTimeout(_contentSearchTimer)
+  resetNoteNavState()
   _contentSearchSeq++
 })
 
@@ -4571,6 +4780,240 @@ function markNoteDirty() {
   noteEditor.dirty = true
 }
 
+function resetNoteNavState() {
+  if (noteStructureTimer) { clearTimeout(noteStructureTimer); noteStructureTimer = null }
+  if (noteJumpHighlightTimer) { clearTimeout(noteJumpHighlightTimer); noteJumpHighlightTimer = null }
+  if (noteScrollSpyRaf != null) { cancelAnimationFrame(noteScrollSpyRaf); noteScrollSpyRaf = null }
+  noteScrollSpyLockUntil = 0
+  notePinnedOutlineId = ''
+  lastNoteScan = null
+  noteOutlineItems.value = []
+  noteActiveOutlineId.value = ''
+  noteActiveHeadingLevel.value = 0
+  noteSearchQuery.value = ''
+  noteSearchMatches.value = []
+  noteSearchIndex.value = -1
+  clearNoteHighlights()
+}
+
+function clearPinnedOutlineJump() {
+  notePinnedOutlineId = ''
+}
+
+function syncNoteActiveOutlineFromScroll(scan?: NoteSurfaceScan) {
+  const surface = noteSurfaceRef.value
+  const body = noteBodyRef.value
+  if (!surface || !body || noteOutlineItems.value.length === 0) {
+    noteActiveOutlineId.value = ''
+    return
+  }
+  if (notePinnedOutlineId && noteOutlineItems.value.some(item => item.id === notePinnedOutlineId)) {
+    noteActiveOutlineId.value = notePinnedOutlineId
+    return
+  }
+  const resolved = scan ?? lastNoteScan ?? scanNoteSurface(surface)
+  const bodyRect = body.getBoundingClientRect()
+  const threshold = bodyRect.top + 44
+  let activeId = noteOutlineItems.value[0]?.id ?? ''
+  for (const item of noteOutlineItems.value) {
+    const range = createRangeFromOffsets(document, resolved.segments, item.startOffset, item.endOffset)
+    if (!range) continue
+    const top = getRangeClientTop(range)
+    if (top != null && top <= threshold) activeId = item.id
+    else if (top != null && top > threshold) break
+  }
+  const atBottom = body.scrollTop + body.clientHeight >= body.scrollHeight - 4
+  if (atBottom) {
+    const last = noteOutlineItems.value[noteOutlineItems.value.length - 1]
+    if (last) {
+      const lastRange = createRangeFromOffsets(document, resolved.segments, last.startOffset, last.endOffset)
+      const lastTop = lastRange ? getRangeClientTop(lastRange) : null
+      if (lastTop != null && lastTop <= bodyRect.bottom) activeId = last.id
+    }
+  }
+  noteActiveOutlineId.value = activeId
+}
+
+function syncNoteCursorContext() {
+  const surface = noteSurfaceRef.value
+  if (!noteEditor.show || !surface) {
+    noteActiveHeadingLevel.value = 0
+    return
+  }
+  const scan = lastNoteScan ?? scanNoteSurface(surface)
+  const line = getActiveLineAtCaret(surface, scan)
+  const parsed = line ? parseHeadingLine(line.text) : null
+  noteActiveHeadingLevel.value = parsed?.explicit ? parsed.level : 0
+  if (line && noteOutlineItems.value.length > 0) {
+    let activeId = ''
+    for (const item of noteOutlineItems.value) {
+      if (item.lineIndex <= line.lineIndex) activeId = item.id
+      else break
+    }
+    if (activeId) noteActiveOutlineId.value = activeId
+  }
+}
+
+function refreshNoteStructure(scrollToActiveMatch = false) {
+  const surface = noteSurfaceRef.value
+  if (!noteEditor.show || !surface) return
+  const scan = scanNoteSurface(surface)
+  lastNoteScan = scan
+  noteOutlineItems.value = scan.outline
+
+  const query = noteSearchQuery.value
+  if (query.trim()) {
+    const { matches } = searchNoteSurface(surface, query, scan)
+    noteSearchMatches.value = matches
+    if (matches.length === 0) {
+      noteSearchIndex.value = -1
+      clearNoteHighlights(['note-search-match', 'note-search-active'])
+    } else {
+      if (noteSearchIndex.value < 0 || noteSearchIndex.value >= matches.length) {
+        noteSearchIndex.value = 0
+      }
+      const activeRange = applyNoteSearchHighlights(document, scan.segments, matches, noteSearchIndex.value)
+      if (scrollToActiveMatch && activeRange && noteBodyRef.value) {
+        scrollRangeIntoBody(noteBodyRef.value, activeRange, 'center')
+      }
+    }
+  } else {
+    noteSearchMatches.value = []
+    noteSearchIndex.value = -1
+    clearNoteHighlights(['note-search-match', 'note-search-active'])
+  }
+
+  if (noteOutlineItems.value.length === 0) {
+    noteActiveOutlineId.value = ''
+  } else if (!noteOutlineItems.value.some(item => item.id === noteActiveOutlineId.value)) {
+    syncNoteActiveOutlineFromScroll(scan)
+  }
+  syncNoteCursorContext()
+}
+
+function scheduleNoteStructureRefresh() {
+  if (noteStructureTimer) clearTimeout(noteStructureTimer)
+  noteStructureTimer = setTimeout(() => {
+    noteStructureTimer = null
+    refreshNoteStructure(false)
+  }, 50)
+}
+
+function handleNoteInput() {
+  clearPinnedOutlineJump()
+  markNoteDirty()
+  scheduleNoteStructureRefresh()
+}
+
+function handleNoteBodyScroll() {
+  if (Date.now() < noteScrollSpyLockUntil) return
+  if (noteScrollSpyRaf != null) return
+  noteScrollSpyRaf = requestAnimationFrame(() => {
+    noteScrollSpyRaf = null
+    syncNoteActiveOutlineFromScroll()
+  })
+}
+
+function toggleNoteOutline() {
+  noteOutlineOpen.value = !noteOutlineOpen.value
+  try {
+    localStorage.setItem(NOTE_OUTLINE_PREF_KEY, noteOutlineOpen.value ? '1' : '0')
+  } catch { /* ignore storage restrictions */ }
+}
+
+function jumpToNoteOutline(item: NoteOutlineItem) {
+  const surface = noteSurfaceRef.value
+  const body = noteBodyRef.value
+  if (!surface || !body) return
+  const scan = scanNoteSurface(surface)
+  lastNoteScan = scan
+  const target = scan.outline.find(entry => entry.id === item.id) ?? item
+  const range = createRangeFromOffsets(document, scan.segments, target.startOffset, target.endOffset)
+  notePinnedOutlineId = target.id
+  noteActiveOutlineId.value = target.id
+  if (!range) return
+  noteScrollSpyLockUntil = Date.now() + 750
+  scrollRangeIntoBody(body, range, 'top')
+  flashNoteJumpHighlight(range)
+  if (noteJumpHighlightTimer) clearTimeout(noteJumpHighlightTimer)
+  noteJumpHighlightTimer = setTimeout(() => {
+    noteJumpHighlightTimer = null
+    flashNoteJumpHighlight(null)
+  }, 1200)
+}
+
+function applyNoteHeading(level: 1 | 2 | 3) {
+  const surface = noteSurfaceRef.value
+  if (!surface) return
+  pushNoteUndoSnapshot()
+  if (applyHeadingLevelToCurrentLine(surface, level)) {
+    markNoteDirty()
+    refreshNoteStructure(false)
+  }
+}
+
+function addNewNoteChapter() {
+  const surface = noteSurfaceRef.value
+  const body = noteBodyRef.value
+  if (!surface) return
+  pushNoteUndoSnapshot()
+  const range = insertNewSectionHeading(surface, t('library.documents.newChapterPlaceholder'), 2)
+  markNoteDirty()
+  refreshNoteStructure(false)
+  if (range && body) {
+    noteScrollSpyLockUntil = Date.now() + 400
+    scrollRangeIntoBody(body, range, 'center')
+  }
+  const latest = noteOutlineItems.value[noteOutlineItems.value.length - 1]
+  if (latest) noteActiveOutlineId.value = latest.id
+}
+
+function focusNoteSearch() {
+  nextTick(() => {
+    noteSearchInputRef.value?.focus()
+    noteSearchInputRef.value?.select()
+  })
+}
+
+function clearNoteSearch(focusEditor = false) {
+  noteSearchQuery.value = ''
+  noteSearchMatches.value = []
+  noteSearchIndex.value = -1
+  clearNoteHighlights(['note-search-match', 'note-search-active'])
+  if (focusEditor) noteSurfaceRef.value?.focus()
+}
+
+function stepNoteSearch(delta: 1 | -1) {
+  const surface = noteSurfaceRef.value
+  if (!surface || noteSearchMatches.value.length === 0) return
+  const total = noteSearchMatches.value.length
+  const nextIdx = (noteSearchIndex.value + delta + total) % total
+  noteSearchIndex.value = nextIdx
+  const scan = lastNoteScan ?? scanNoteSurface(surface)
+  const activeRange = applyNoteSearchHighlights(document, scan.segments, noteSearchMatches.value, nextIdx)
+  if (activeRange && noteBodyRef.value) {
+    scrollRangeIntoBody(noteBodyRef.value, activeRange, 'center')
+  }
+}
+
+function handleNoteSearchKeydown(event: KeyboardEvent) {
+  if (event.key === 'Enter' && !event.isComposing) {
+    event.preventDefault()
+    stepNoteSearch(event.shiftKey ? -1 : 1)
+    return
+  }
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    clearNoteSearch(true)
+  }
+}
+
+watch(noteSearchQuery, () => {
+  if (!noteEditor.show) return
+  noteSearchIndex.value = 0
+  refreshNoteStructure(true)
+})
+
 function escapeNoteHtml(text: string): string {
   return text
     .replace(/&/g, '&amp;')
@@ -4633,6 +5076,7 @@ function undoNoteEdit() {
   surface.innerHTML = snapshot
   selectNoteImage(null)
   markNoteDirty()
+  refreshNoteStructure(false)
   surface.focus()
   moveNoteCaretToEnd(surface)
   return true
@@ -4874,6 +5318,7 @@ function handleNoteKeydown(event: KeyboardEvent) {
       if (!indentSelectedNoteLines(surface, selection)) return
     } else document.execCommand('insertText', false, '    ')
     markNoteDirty()
+    scheduleNoteStructureRefresh()
   }
 }
 
@@ -4942,6 +5387,7 @@ function getNoteDropRange(x: number, y: number): Range | null {
 function handleNoteSurfaceClick(event: MouseEvent) {
   const image = (event.target as HTMLElement).closest<HTMLElement>('.note-flow-image')
   selectNoteImage(image)
+  syncNoteCursorContext()
 }
 
 function handleNoteSurfaceDoubleClick(event: MouseEvent) {
@@ -5021,8 +5467,16 @@ async function openLocalNote(resource: Resource, touchUsage = true) {
   noteEditor.selectedImageId = ''
   noteEditor.dirty = false
   resetNoteUndoHistory()
+  resetNoteNavState()
   await nextTick()
   if (noteSurfaceRef.value) noteSurfaceRef.value.innerHTML = renderNoteBlocks(noteEditor.blocks)
+  refreshNoteStructure(false)
+  try {
+    const savedPref = localStorage.getItem(NOTE_OUTLINE_PREF_KEY)
+    noteOutlineOpen.value = savedPref === '1' ? true : savedPref === '0' ? false : noteOutlineItems.value.length > 0
+  } catch {
+    noteOutlineOpen.value = noteOutlineItems.value.length > 0
+  }
   noteSurfaceRef.value?.focus()
 }
 
@@ -5041,6 +5495,7 @@ async function closeNoteEditor() {
   noteEditor.selectedImageId = ''
   noteEditor.dirty = false
   resetNoteUndoHistory()
+  resetNoteNavState()
 }
 
 async function saveLocalNote() {
@@ -5067,6 +5522,7 @@ async function saveAndCloseLocalNote() {
     noteEditor.previewImage = ''
     noteEditor.selectedImageId = ''
     resetNoteUndoHistory()
+    resetNoteNavState()
   }
 }
 
@@ -6863,8 +7319,8 @@ async function deleteIgnored(filePath: string) {
   align-items: stretch;
 }
 .note-editor-modal {
-  width: min(920px, calc(100vw - 48px));
-  height: min(720px, calc(100vh - 48px));
+  width: min(1060px, calc(100vw - 48px));
+  height: min(760px, calc(100vh - 48px));
   margin: auto;
   display: flex;
   flex-direction: column;
@@ -6883,7 +7339,6 @@ async function deleteIgnored(filePath: string) {
   padding: 10px 12px 10px 16px;
   border-bottom: 1px solid var(--border);
 }
-.note-sync-error { margin: 0; padding: 8px 18px; color: var(--danger); font-size: 12px; line-height: 1.5; }
 .note-editor-title {
   min-width: 0;
   overflow: hidden;
@@ -6983,6 +7438,332 @@ async function deleteIgnored(filePath: string) {
   opacity: 1;
   transform: translate(-50%, 0);
 }
+.note-editor-subbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 40px;
+  padding: 5px 12px;
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--surface-2) 65%, var(--surface));
+  flex-shrink: 0;
+}
+.note-subbar-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.note-outline-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 500;
+  font-family: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+.note-outline-toggle:hover {
+  background: var(--surface-3);
+  color: var(--text);
+}
+.note-outline-toggle.active {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 34%, transparent);
+  color: var(--accent-2);
+}
+.note-outline-count {
+  min-width: 18px;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text-3) 26%, transparent);
+  color: inherit;
+  font-size: 11px;
+  line-height: 16px;
+  text-align: center;
+}
+.note-subbar-sep {
+  width: 1px;
+  height: 16px;
+  background: var(--border);
+  flex-shrink: 0;
+}
+.note-heading-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+}
+.note-heading-btn {
+  min-width: 28px;
+  height: 22px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 11px;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+.note-heading-btn:hover {
+  background: var(--surface-3);
+  color: var(--text);
+}
+.note-heading-btn.active {
+  background: var(--accent);
+  color: #fff;
+}
+.note-search-box {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: min(310px, 44%);
+  min-width: 190px;
+  height: 28px;
+  padding: 0 6px 0 9px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+.note-search-box:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 18%, transparent);
+}
+.note-search-box.no-match {
+  border-color: color-mix(in srgb, var(--danger) 55%, var(--border));
+}
+.note-search-icon {
+  color: var(--text-3);
+  flex-shrink: 0;
+}
+.note-search-input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  font-family: inherit;
+}
+.note-search-input::placeholder {
+  color: var(--text-3);
+}
+.note-search-count {
+  font-size: 11px;
+  color: var(--text-2);
+  white-space: nowrap;
+  padding: 0 3px;
+  font-variant-numeric: tabular-nums;
+}
+.note-search-box.no-match .note-search-count {
+  color: var(--danger);
+}
+.note-search-nav-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-2);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.note-search-nav-btn:hover:not(:disabled) {
+  background: var(--surface-3);
+  color: var(--text);
+}
+.note-search-nav-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+.note-editor-workspace {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+.note-outline-sidebar {
+  width: 236px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid var(--border);
+  background: color-mix(in srgb, var(--surface-2) 48%, var(--surface));
+  overflow: hidden;
+}
+.note-outline-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px 10px 8px 14px;
+  flex-shrink: 0;
+}
+.note-outline-head-title {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-3);
+}
+.note-outline-collapse-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-3);
+  cursor: pointer;
+}
+.note-outline-collapse-btn:hover {
+  background: var(--surface-3);
+  color: var(--text);
+}
+.note-outline-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 4px 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.note-outline-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  min-height: 30px;
+  padding: 5px 10px 5px 12px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 13px;
+  line-height: 1.35;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+.note-outline-item.level-1 {
+  font-weight: 600;
+  color: var(--text);
+  padding-left: 12px;
+}
+.note-outline-item.level-2 {
+  font-size: 12.5px;
+  padding-left: 22px;
+}
+.note-outline-item.level-3 {
+  font-size: 12px;
+  padding-left: 32px;
+  color: color-mix(in srgb, var(--text-2) 82%, var(--text-3));
+}
+.note-outline-item:hover {
+  background: var(--surface-3);
+  color: var(--text);
+}
+.note-outline-item.active {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent-2);
+}
+.note-outline-item.active::before {
+  content: '';
+  position: absolute;
+  left: 2px;
+  top: 6px;
+  bottom: 6px;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--accent);
+}
+.note-outline-item-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.note-outline-hit-badge {
+  flex-shrink: 0;
+  min-width: 18px;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, #f59e0b 22%, transparent);
+  color: color-mix(in srgb, #f59e0b 82%, var(--text));
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+  text-align: center;
+}
+.note-outline-empty {
+  padding: 18px 8px;
+  color: var(--text-3);
+  font-size: 12px;
+  line-height: 1.55;
+}
+.note-outline-empty-title {
+  font-weight: 600;
+  color: var(--text-2);
+  margin-bottom: 6px;
+}
+.note-outline-empty-hint {
+  margin: 0;
+}
+.note-outline-footer {
+  padding: 8px;
+  border-top: 1px solid var(--border);
+  flex-shrink: 0;
+}
+.note-outline-add-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  height: 30px;
+  border: 1px dashed var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12px;
+  font-family: inherit;
+  cursor: pointer;
+  transition: border-color 0.12s ease, background 0.12s ease, color 0.12s ease;
+}
+.note-outline-add-btn:hover {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  color: var(--accent-2);
+}
 .note-editor-body {
   flex: 1;
   overflow: auto;
@@ -6994,7 +7775,7 @@ async function deleteIgnored(filePath: string) {
   width: 100%;
   min-height: 100%;
   margin: 0;
-  padding: 16px 0 80px;
+  padding: 16px 0 160px;
   border: 0;
   outline: 0;
   background: transparent;

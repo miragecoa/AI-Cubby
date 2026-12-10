@@ -270,6 +270,20 @@ body {
 ::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
 ::-webkit-scrollbar-thumb:hover { background: var(--text-3); }
 
+/* 笔记内搜索与章节跳转高亮（CSS Custom Highlight API 须全局生效） */
+::highlight(note-search-match) {
+  background-color: rgba(250, 204, 21, 0.34);
+  color: inherit;
+}
+::highlight(note-search-active) {
+  background-color: rgba(249, 115, 22, 0.72);
+  color: #ffffff;
+}
+::highlight(note-outline-jump) {
+  background-color: rgba(99, 102, 241, 0.28);
+  color: inherit;
+}
+
 .app {
   display: flex;
   flex-direction: column;

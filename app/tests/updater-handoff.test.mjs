@@ -214,3 +214,19 @@ test('Windows handoff executes the generated installer, preserves profiles and r
   }
   console.log(`Retained updater test fixtures: ${evidence}`)
 })
+
+test('settings page never falls back to a fake 0.1.0 version and ignores non-channel click payloads', () => {
+  const root = mkdtempSync(join(tmpdir(), 'ai-cubby-updater-channel-'))
+  const { updater } = loadUpdater(root, Buffer.from('fixture'), () => new EventEmitter())
+  assert.equal(updater.resolveUpdateChannel('beta', 'stable'), 'beta')
+  assert.equal(updater.resolveUpdateChannel('stable', 'beta'), 'stable')
+  assert.equal(updater.resolveUpdateChannel({ type: 'click' }, 'beta'), 'beta')
+  assert.equal(updater.resolveUpdateChannel(undefined, 'beta'), 'beta')
+  assert.equal(updater.resolveUpdateChannel(undefined, null), 'stable')
+
+  const settingsSource = readFileSync(new URL('../frontend/src/pages/SettingsPage.vue', import.meta.url), 'utf8')
+  assert.doesNotMatch(settingsSource, /const appVersion = ref\('0\.1\.0'\)/)
+  assert.match(settingsSource, /@click="manualCheckUpdate\(\)"/)
+  assert.match(settingsSource, /@click="forceUpdateLatest\(\)"/)
+  assert.doesNotMatch(settingsSource, /await window\.api\.search\.learningStatus\(\)[\s\S]{0,300}app\.getVersion\(\)/)
+})

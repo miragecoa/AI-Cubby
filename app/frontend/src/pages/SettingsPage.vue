@@ -36,7 +36,7 @@
         </div>
         <div class="setting-row">
           <div class="setting-info">
-            <div class="setting-label">{{ t('settings.update.currentVersion', { version: appVersion }) }}</div>
+            <div class="setting-label">{{ t('settings.update.currentVersion', { version: appVersion || '…' }) }}</div>
             <div class="setting-desc" v-if="updateCheckStatus === 'checking'">{{ t('settings.update.checking') }}</div>
             <div class="setting-desc" v-else-if="updateCheckStatus === 'up-to-date'" style="color: #4ade80;">{{ t('settings.update.upToDate') }}</div>
             <div class="setting-desc" v-else-if="updateCheckStatus === 'available'">
@@ -51,7 +51,7 @@
             <button v-if="updateCheckStatus === 'available'" class="profile-btn update-action-btn" @click="settingsDownloadAndApply">{{ t('settings.update.btnDownload') }}</button>
             <button v-else-if="updateCheckStatus === 'ready'" class="profile-btn update-action-btn" @click="settingsApplyUpdate">{{ t('settings.update.btnApply') }}</button>
             <div v-else-if="updateCheckStatus !== 'downloading' && updateCheckStatus !== 'force-downloading'" class="btn-with-menu">
-              <button class="profile-btn" :class="{ 'btn-beta-active': settingsStore.updateChannel === 'beta' }" @click="manualCheckUpdate" @contextmenu.prevent="checkMenuVisible = !checkMenuVisible" :disabled="updateCheckStatus === 'checking'">
+              <button class="profile-btn" :class="{ 'btn-beta-active': settingsStore.updateChannel === 'beta' }" @click="manualCheckUpdate()" @contextmenu.prevent="checkMenuVisible = !checkMenuVisible" :disabled="updateCheckStatus === 'checking'">
                 {{ t('settings.update.btnCheck') }}<span v-if="settingsStore.updateChannel === 'beta'" class="btn-beta-dot" />
               </button>
               <div v-if="checkMenuVisible" class="btn-dropdown" @mouseleave="checkMenuVisible = false">
@@ -61,7 +61,7 @@
             </div>
             <button class="profile-btn" @click="openGitHubRelease">{{ t('settings.update.btnGithub') }}</button>
             <div class="btn-with-menu">
-              <button class="profile-btn" :class="{ 'btn-beta-active': settingsStore.updateChannel === 'beta' }" @click="forceUpdateLatest" @contextmenu.prevent="forceMenuVisible = !forceMenuVisible" :disabled="updateCheckStatus === 'downloading' || updateCheckStatus === 'force-downloading'">
+              <button class="profile-btn" :class="{ 'btn-beta-active': settingsStore.updateChannel === 'beta' }" @click="forceUpdateLatest()" @contextmenu.prevent="forceMenuVisible = !forceMenuVisible" :disabled="updateCheckStatus === 'downloading' || updateCheckStatus === 'force-downloading'">
                 {{ t('settings.update.btnForce') }}<span v-if="settingsStore.updateChannel === 'beta'" class="btn-beta-dot" />
               </button>
               <div v-if="forceMenuVisible" class="btn-dropdown" @mouseleave="forceMenuVisible = false">
@@ -1061,9 +1061,9 @@ async function doResetDefaults() {
   await settingsStore.resetToDefaults()
   confirmReset.value = false
 }
-const appVersion = ref('0.1.0')
+const appVersion = ref('')
 const lastUpdateTime = ref('')
-const updateCheckStatus = ref<'idle' | 'checking' | 'up-to-date' | 'available' | 'downloading' | 'ready' | 'error'>('idle')
+const updateCheckStatus = ref<'idle' | 'checking' | 'up-to-date' | 'available' | 'downloading' | 'force-downloading' | 'ready' | 'error'>('idle')
 const updateCheckInfo = ref<any>(null)
 const updateDownloadPercent = ref(0)
 const checkMenuVisible = ref(false)
@@ -1206,26 +1206,44 @@ const unsubProgress = window.api.onUpdateProgress((percent) => {
 })
 onUnmounted(() => { unsubProgress(); _unsubDlDone?.(); _unsubDlError?.(); stopAccountPolling() })
 
-onMounted(async () => {
-  await settingsStore.load()
-  accountStatus.value = await window.api.account.status(true)
-  applySearchLearningStatus(await window.api.search.learningStatus())
-  dbPath.value = await window.api.app.getDbPath()
-  dataLocation.value = await window.api.app.getDataLocation()
-  appVersion.value = await window.api.app.getVersion()
-  const ts = await window.api.settings.get('update_lastAssetTimestamp')
-  if (ts) {
-    const d = new Date(ts)
-    lastUpdateTime.value = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
-  }
-  await loadProfiles()
+onMounted(() => {
+  // Local IPC calls resolve immediately and must not wait behind network requests.
+  void window.api.app.getVersion()
+    .then((v) => { if (v) appVersion.value = v })
+    .catch(() => {})
+  void window.api.app.getDbPath()
+    .then((p) => { dbPath.value = p })
+    .catch(() => {})
+  void window.api.app.getDataLocation()
+    .then((loc) => { dataLocation.value = loc })
+    .catch(() => {})
+  void window.api.settings.get('update_lastAssetTimestamp')
+    .then((ts) => {
+      if (ts) {
+        const d = new Date(ts)
+        lastUpdateTime.value = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+      }
+    })
+    .catch(() => {})
+  void settingsStore.load().catch(() => {})
+  void loadProfiles().catch(() => {})
 
-  try {
-    changelog.value = await window.api.updater.getChangelog()
-    changelogStatus.value = 'ok'
-  } catch {
-    changelogStatus.value = 'error'
-  }
+  // Network-backed calls run independently so slow or failing requests never block local info.
+  void window.api.account.status(true)
+    .then((status) => {
+      accountStatus.value = status
+      return window.api.search.learningStatus()
+    })
+    .then(applySearchLearningStatus)
+    .catch(() => {})
+  void window.api.updater.getChangelog()
+    .then((notes) => {
+      changelog.value = notes
+      changelogStatus.value = 'ok'
+    })
+    .catch(() => {
+      changelogStatus.value = 'error'
+    })
 })
 
 // 监听 showCreateDialog 打开时自动聚焦
