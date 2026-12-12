@@ -1,7 +1,7 @@
 import { _electron as electron } from 'playwright-core'
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { basename, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import os from 'node:os'
 import { captureVisualWindow, normalizeVisualWindow } from './visual-harness.mjs'
@@ -9,11 +9,12 @@ import { captureVisualWindow, normalizeVisualWindow } from './visual-harness.mjs
 const appDir = resolve(fileURLToPath(new URL('..', import.meta.url)))
 const mainEntry = join(appDir, 'out', 'main', 'main.js')
 const profileRoot = mkdtempSync(join(os.tmpdir(), 'ai-cubby-note-nav-'))
-const artifactsDir = resolve(appDir, '..', 'artifacts', 'note-search-outline')
+const artifactsDir = resolve(appDir, '..', 'artifacts', 'note-search-outline', basename(profileRoot))
 mkdirSync(artifactsDir, { recursive: true })
+console.log('Note navigation test:', artifactsDir)
 
 const electronApp = await electron.launch({
-  args: [mainEntry],
+  args: [mainEntry, `--user-data-dir=${join(profileRoot, 'chromium')}`],
   env: {
     ...process.env,
     AI_CUBBY_SMOKE: '1',
@@ -122,10 +123,51 @@ try {
   // Capture screenshot with outline open + search active + section hit badges
   await captureVisualWindow(page, join(artifactsDir, 'note-outline-and-search.png'))
 
+  // Branch clicks do not navigate, edit the document, or discard nested folds.
+  const surface = page.locator('.note-editor-surface')
+  const body = page.locator('.note-editor-body')
+  async function jumpToHeading(index) {
+    // The editor scrolls smoothly. Measure only after the jump settles.
+    await body.evaluate(el => {
+      el.dataset.jumping = 'true'
+      el.addEventListener('scrollend', () => { delete el.dataset.jumping }, { once: true })
+    })
+    await outlineItems.nth(index).locator('.note-outline-jump').click()
+    await page.locator('.note-editor-body[data-jumping]').waitFor({ state: 'detached', timeout: 5000 })
+  }
+  const originalText = await surface.innerText()
+  const firstBranch = outlineItems.first().getByTestId('note-outline-branch')
+  const childBranch = outlineItems.nth(1).getByTestId('note-outline-branch')
+  assert.equal(await page.getByTestId('note-outline-branch').count(), 3)
+  await jumpToHeading(2)
+  const beforeFold = await body.evaluate(el => el.scrollTop)
+  await childBranch.click()
+  assert.equal(await outlineItems.count(), 5)
+  assert.equal(await childBranch.getAttribute('aria-expanded'), 'false')
+  await firstBranch.click()
+  assert.equal(await outlineItems.count(), 4)
+  assert.equal(await firstBranch.getAttribute('aria-expanded'), 'false')
+  assert.equal(await outlineItems.first().locator('.note-outline-hit-badge').textContent(), '20')
+  assert.equal(await outlineItems.first().locator('.note-outline-jump').getAttribute('aria-current'), 'location')
+  assert.equal(await body.evaluate(el => el.scrollTop), beforeFold)
+  assert.equal(await surface.innerText(), originalText)
+  assert.equal((await page.getByTestId('note-search-count').textContent())?.trim(), '1 / 40')
+  await captureVisualWindow(page, join(artifactsDir, 'note-outline-folded.png'))
+
+  await page.getByTestId('note-outline-toggle').click()
+  await page.getByTestId('note-outline-toggle').click()
+  assert.equal(await firstBranch.getAttribute('aria-expanded'), 'false')
+  await firstBranch.press('Enter')
+  assert.equal(await outlineItems.count(), 5)
+  assert.equal(await childBranch.getAttribute('aria-expanded'), 'false')
+  await childBranch.press('Space')
+  assert.equal(await outlineItems.count(), 6)
+  assert.equal(await outlineItems.nth(2).locator('.note-outline-jump').getAttribute('aria-current'), 'location')
+  await jumpToHeading(0)
+
   // 3. Click last chapter in outline -> verify scroll jumps down & active state updates
   const scrollBefore = await page.locator('.note-editor-body').evaluate(el => el.scrollTop)
-  await outlineItems.nth(5).click()
-  await page.waitForTimeout(550)
+  await jumpToHeading(5)
   const scrollAfter = await page.locator('.note-editor-body').evaluate(el => el.scrollTop)
   assert.ok(scrollAfter > scrollBefore + 300, `expected outline jump to scroll down (${scrollBefore} -> ${scrollAfter})`)
   assert.equal(await outlineItems.nth(5).evaluate(el => el.classList.contains('active')), true, 'clicked outline item should be active')

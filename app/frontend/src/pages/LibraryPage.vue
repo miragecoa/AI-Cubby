@@ -1331,19 +1331,38 @@
               </div>
               <div class="note-outline-list">
                 <template v-if="noteOutlineItems.length > 0">
-                  <button
-                    v-for="item in noteOutlineItems"
+                  <div
+                    v-for="{ item, hasChildren, collapsed, hits } in noteOutlineView.rows"
                     :key="item.id"
-                    type="button"
                     class="note-outline-item"
-                    :class="[`level-${item.level}`, { active: noteActiveOutlineId === item.id, 'has-hit': !!noteSectionMatchCounts[item.id] }]"
-                    :title="item.title"
+                    :class="[`level-${item.level}`, { active: visibleNoteOutlineId === item.id, 'has-hit': hits > 0 }]"
                     data-testid="note-outline-item"
-                    @click="jumpToNoteOutline(item)"
                   >
-                    <span class="note-outline-item-text">{{ item.title }}</span>
-                    <span v-if="noteSectionMatchCounts[item.id]" class="note-outline-hit-badge">{{ noteSectionMatchCounts[item.id] }}</span>
-                  </button>
+                    <button
+                      v-if="hasChildren"
+                      type="button"
+                      class="note-outline-branch"
+                      data-testid="note-outline-branch"
+                      :aria-expanded="!collapsed"
+                      :aria-label="t(collapsed ? 'library.documents.expandSection' : 'library.documents.collapseSection', { title: item.title })"
+                      :title="t(collapsed ? 'library.documents.expandSection' : 'library.documents.collapseSection', { title: item.title })"
+                      @mousedown.prevent
+                      @click="toggleNoteSection(item.id)"
+                    >
+                      <ChevronRight v-if="collapsed" :size="15" />
+                      <ChevronDown v-else :size="15" />
+                    </button>
+                    <button
+                      type="button"
+                      class="note-outline-jump"
+                      :title="item.title"
+                      :aria-current="visibleNoteOutlineId === item.id ? 'location' : undefined"
+                      @click="jumpToNoteOutline(item)"
+                    >
+                      <span class="note-outline-item-text">{{ item.title }}</span>
+                      <span v-if="hits" class="note-outline-hit-badge">{{ hits }}</span>
+                    </button>
+                  </div>
                 </template>
                 <div v-else class="note-outline-empty">
                   <div class="note-outline-empty-title">{{ t('library.documents.outlineEmpty') }}</div>
@@ -1974,8 +1993,9 @@
 <script setup lang="ts">
 import { ref, computed, watch, onMounted, onUnmounted, reactive, nextTick, shallowRef } from 'vue'
 import { runInSlices, sortInSlices } from '../utils/work-slices'
-import { ListTree, PanelLeftClose, Search, ChevronUp, ChevronDown, X, Plus } from '@lucide/vue'
+import { ListTree, PanelLeftClose, Search, ChevronUp, ChevronDown, ChevronRight, X, Plus } from '@lucide/vue'
 import {
+  buildNoteOutlineRows,
   countSectionMatches,
   parseHeadingLine,
   type NoteOutlineItem,
@@ -2149,12 +2169,19 @@ const noteSearchInputRef = ref<HTMLInputElement | null>(null)
 const NOTE_OUTLINE_PREF_KEY = 'noteOutlineExpandedV1'
 const noteOutlineOpen = ref(false)
 const noteOutlineItems = ref<NoteOutlineItem[]>([])
+const collapsedNoteSections = reactive(new Set<string>())
 const noteActiveOutlineId = ref('')
 const noteActiveHeadingLevel = ref<0 | 1 | 2 | 3>(0)
 const noteSearchQuery = ref('')
 const noteSearchMatches = ref<NoteSearchMatch[]>([])
 const noteSearchIndex = ref(-1)
 const noteSectionMatchCounts = computed(() => countSectionMatches(noteOutlineItems.value, noteSearchMatches.value))
+const noteOutlineView = computed(() =>
+  buildNoteOutlineRows(noteOutlineItems.value, collapsedNoteSections, noteSectionMatchCounts.value)
+)
+const visibleNoteOutlineId = computed(() =>
+  noteOutlineView.value.hiddenParents.get(noteActiveOutlineId.value) ?? noteActiveOutlineId.value
+)
 let noteStructureTimer: ReturnType<typeof setTimeout> | null = null
 let noteJumpHighlightTimer: ReturnType<typeof setTimeout> | null = null
 let noteScrollSpyRaf: number | null = null
@@ -2660,8 +2687,7 @@ async function importBookmarksFromList(bookmarks: Array<{ name: string; url: str
       if (!icon) return
       const coverPath = await window.api.files.saveCover(resource.id, icon)
       if (!coverPath) return
-      const current = store.items.find(r => r.id === resource.id)
-      store.addOrUpdate({ ...(current || resource), cover_path: coverPath })
+      store.applyGeneratedCover(resource.id, coverPath)
     }).catch(() => {})
   }
 }
@@ -3116,7 +3142,8 @@ async function onDropConfirm(dropItems: DropItem[]) {
 }
 
 // Toast (ignore undo)
-const toastResource = ref<Resource | null>(null)
+// Undo sends this snapshot through Electron IPC, which cannot clone a Vue proxy.
+const toastResource = shallowRef<Resource | null>(null)
 const toastKey = ref(0)
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 let toastTimer: any = null
@@ -4000,10 +4027,7 @@ async function runInitialIconWarmup() {
         const icon = await loadIcon(resource.file_path)
         if (icon) {
           const coverPath = await saveGeneratedCover(resource.id, icon)
-          if (coverPath) {
-            const current = store.items.find(r => r.id === resource.id)
-            store.addOrUpdate({ ...(current || resource), cover_path: coverPath })
-          }
+          if (coverPath) store.applyGeneratedCover(resource.id, coverPath)
         } else {
           recordIconWarmupFailure(resource.id)
         }
@@ -4100,8 +4124,7 @@ onMounted(async () => {
         if (!icon) continue
         const coverPath = await window.api.files.saveCover(resource.id, icon)
         if (!coverPath) continue
-        const current = store.items.find(r => r.id === resource.id)
-        store.addOrUpdate({ ...(current || resource), cover_path: coverPath })
+        store.applyGeneratedCover(resource.id, coverPath)
       } catch { /* ignore */ }
       await new Promise(r => setTimeout(r, 300))
     }
@@ -4788,6 +4811,7 @@ function resetNoteNavState() {
   notePinnedOutlineId = ''
   lastNoteScan = null
   noteOutlineItems.value = []
+  collapsedNoteSections.clear()
   noteActiveOutlineId.value = ''
   noteActiveHeadingLevel.value = 0
   noteSearchQuery.value = ''
@@ -4919,6 +4943,11 @@ function toggleNoteOutline() {
   try {
     localStorage.setItem(NOTE_OUTLINE_PREF_KEY, noteOutlineOpen.value ? '1' : '0')
   } catch { /* ignore storage restrictions */ }
+}
+
+function toggleNoteSection(id: string) {
+  if (collapsedNoteSections.has(id)) collapsedNoteSections.delete(id)
+  else collapsedNoteSections.add(id)
 }
 
 function jumpToNoteOutline(item: NoteOutlineItem) {
@@ -7657,34 +7686,25 @@ async function deleteIgnored(filePath: string) {
   position: relative;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  width: 100%;
-  min-height: 30px;
-  padding: 5px 10px 5px 12px;
-  border: 0;
+  flex-shrink: 0;
+  padding-left: 5px;
   border-radius: 6px;
-  background: transparent;
   color: var(--text-2);
   font-size: 13px;
   line-height: 1.35;
-  font-family: inherit;
-  text-align: left;
-  cursor: pointer;
   transition: background 0.12s ease, color 0.12s ease;
 }
 .note-outline-item.level-1 {
   font-weight: 600;
   color: var(--text);
-  padding-left: 12px;
 }
 .note-outline-item.level-2 {
   font-size: 12.5px;
-  padding-left: 22px;
+  padding-left: 19px;
 }
 .note-outline-item.level-3 {
   font-size: 12px;
-  padding-left: 32px;
+  padding-left: 33px;
   color: color-mix(in srgb, var(--text-2) 82%, var(--text-3));
 }
 .note-outline-item:hover {
@@ -7704,6 +7724,43 @@ async function deleteIgnored(filePath: string) {
   width: 3px;
   border-radius: 2px;
   background: var(--accent);
+}
+.note-outline-branch,
+.note-outline-jump {
+  display: flex;
+  align-items: center;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  border-radius: 4px;
+}
+.note-outline-branch {
+  flex: 0 0 24px;
+  height: 24px;
+  padding: 0;
+  justify-content: center;
+}
+.note-outline-branch:hover {
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
+.note-outline-branch:focus-visible,
+.note-outline-jump:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.note-outline-jump {
+  flex: 1;
+  min-width: 0;
+  min-height: 30px;
+  padding: 5px 8px 5px 1px;
+  justify-content: space-between;
+  gap: 6px;
+  text-align: left;
+}
+.note-outline-jump:first-child {
+  padding-left: 25px;
 }
 .note-outline-item-text {
   min-width: 0;

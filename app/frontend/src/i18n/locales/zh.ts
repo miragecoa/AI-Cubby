@@ -341,6 +341,8 @@ export default {
       outlineTitle: '文档大纲',
       outlineToggle: '展开或收起章节大纲 (Ctrl+Shift+O)',
       outlineCollapse: '收起大纲',
+      collapseSection: '收起「{title}」',
+      expandSection: '展开「{title}」',
       outlineEmpty: '暂无章节',
       outlineEmptyHint: '输入 # 标题（或「第一章」「一、」），或点击上方 H1 / H2 / H3 快速创建章节',
       addChapter: '添加章节',

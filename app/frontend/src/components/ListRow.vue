@@ -140,7 +140,7 @@ watchEffect(async () => {
     if (icon && !hasSavedCover(r.id)) {
       markCoverSaved(r.id)
       saveGeneratedCover(r.id, icon).then((path: string | null) => {
-        if (path) store.addOrUpdate({ ...r, cover_path: path })
+        if (path) store.applyGeneratedCover(r.id, path)
       }).catch(() => {})
     }
     return
@@ -151,7 +151,7 @@ watchEffect(async () => {
     if (thumb && !hasSavedCover(r.id)) {
       markCoverSaved(r.id)
       saveGeneratedCover(r.id, thumb).then((path: string | null) => {
-        if (path) store.addOrUpdate({ ...r, cover_path: path })
+        if (path) store.applyGeneratedCover(r.id, path)
       }).catch(() => {})
     }
     return
@@ -165,7 +165,7 @@ watchEffect(async () => {
     if (thumb && !hasSavedCover(r.id)) {
       markCoverSaved(r.id)
       saveGeneratedCover(r.id, thumb).then((path: string | null) => {
-        if (path) store.addOrUpdate({ ...r, cover_path: path })
+        if (path) store.applyGeneratedCover(r.id, path)
       }).catch(() => {})
     }
     return
@@ -176,7 +176,7 @@ watchEffect(async () => {
     if (icon && !hasSavedCover(r.id)) {
       markCoverSaved(r.id)
       saveGeneratedCover(r.id, icon).then((path: string | null) => {
-        if (path) store.addOrUpdate({ ...r, cover_path: path })
+        if (path) store.applyGeneratedCover(r.id, path)
       }).catch(() => {})
     }
     return

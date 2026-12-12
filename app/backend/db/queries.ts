@@ -285,16 +285,20 @@ export function upsertInstalledApp(data: { title: string; filePath: string; appI
 /** 撤销忽略：将完整资源数据（含标签）写回数据库 */
 export function restoreResource(resource: Resource): Resource | null {
   const db = getDb()
+  // Older snapshots can omit size. Leave directories to the bounded startup backfill.
+  const snapshot = isLocalResource(resource) && resource.type !== 'folder'
+    ? { ...resource, file_size: resource.file_size ?? getPathSize(resource.file_path) }
+    : resource
   return db.transaction(() => {
     const existing = getResourceByPath(resource.file_path)
     const id = existing?.id ?? resource.id
     const columns = ['type', 'title', 'file_path', 'cover_path', 'rating', 'note', 'meta', 'added_at', 'updated_at',
       'open_count', 'total_run_time', 'last_run_at', 'file_size', 'pinned', 'user_modified', 'stat_paused',
       'is_private', 'private_at', 'missing_at', 'last_path_check_at', 'pin_order', 'pin_group_id', 'in_quickpanel']
-      .filter(key => Object.hasOwn(resource, key))
-    db.prepare(`INSERT INTO resources (id, ${columns.join(', ')}) VALUES (@id, ${columns.map(key => `@${key}`).join(', ')})
+      .filter(key => Object.hasOwn(snapshot, key))
+    db.prepare(`INSERT INTO resources (id, ${columns.join(', ')}) VALUES (?, ${columns.map(() => '?').join(', ')})
       ON CONFLICT(id) DO UPDATE SET ${columns.map(key => `${key}=excluded.${key}`).join(', ')}`
-    ).run({ ...resource, id })
+    ).run(id, ...columns.map(key => snapshot[key as keyof Resource]))
     for (const tag of resource.tags ?? []) {
       db.prepare('INSERT OR IGNORE INTO tags (id, name) VALUES (?, ?)').run(tag.id, tag.name)
       db.prepare('INSERT OR IGNORE INTO resource_tags (resource_id, tag_id, source, assigned_at) VALUES (?, ?, ?, ?)').run(id, tag.id, tag.source ?? 'manual', Date.now())

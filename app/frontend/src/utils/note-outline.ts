@@ -99,11 +99,16 @@ export function parseHeadingLine(rawLine: string): { level: 1 | 2 | 3; title: st
 
 export function extractNoteOutline(lines: NoteLineInfo[]): NoteOutlineItem[] {
   const items: NoteOutlineItem[] = []
+  const occurrences = new Map<string, number>()
   for (const line of lines) {
     const parsed = parseHeadingLine(line.text)
     if (!parsed) continue
+    // Body edits move offsets, but should not reset a heading's folded state.
+    const key = `${parsed.level}:${parsed.title}`
+    const occurrence = (occurrences.get(key) ?? 0) + 1
+    occurrences.set(key, occurrence)
     items.push({
-      id: `heading-${line.lineIndex}-${line.startOffset}`,
+      id: `heading-${occurrence}-${key}`,
       level: parsed.level,
       title: parsed.title,
       rawLine: line.text,
@@ -114,6 +119,38 @@ export function extractNoteOutline(lines: NoteLineInfo[]): NoteOutlineItem[] {
     })
   }
   return items
+}
+
+interface NoteOutlineRow {
+  item: NoteOutlineItem
+  hasChildren: boolean
+  collapsed: boolean
+  hits: number
+}
+
+export function buildNoteOutlineRows(
+  items: NoteOutlineItem[],
+  collapsedIds: ReadonlySet<string>,
+  counts: Record<string, number>
+) {
+  const rows: NoteOutlineRow[] = []
+  const hiddenParents = new Map<string, string>()
+  for (const [index, item] of items.entries()) {
+    const previous = rows[rows.length - 1]
+    if (previous?.collapsed && item.level > previous.item.level) {
+      previous.hits += counts[item.id] ?? 0
+      hiddenParents.set(item.id, previous.item.id)
+      continue
+    }
+    const hasChildren = items[index + 1]?.level > item.level
+    rows.push({
+      item,
+      hasChildren,
+      collapsed: hasChildren && collapsedIds.has(item.id),
+      hits: counts[item.id] ?? 0,
+    })
+  }
+  return { rows, hiddenParents }
 }
 
 export function findLineIndexAtOffset(lines: NoteLineInfo[], offset: number): number {

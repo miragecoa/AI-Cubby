@@ -341,6 +341,8 @@ export default {
       outlineTitle: 'Document outline',
       outlineToggle: 'Toggle document outline (Ctrl+Shift+O)',
       outlineCollapse: 'Collapse outline',
+      collapseSection: 'Collapse “{title}”',
+      expandSection: 'Expand “{title}”',
       outlineEmpty: 'No headings yet',
       outlineEmptyHint: 'Type # Heading (or Chapter 1 / 1.1), or click H1 / H2 / H3 above to add a section',
       addChapter: 'Add section',

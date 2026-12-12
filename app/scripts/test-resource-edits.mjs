@@ -34,6 +34,7 @@ try {
   db.exec(loadSource('backend/db/schema.ts').SCHEMA_SQL)
   db.exec('ALTER TABLE resources ADD COLUMN file_size INTEGER DEFAULT 0; ALTER TABLE resources ADD COLUMN user_modified INTEGER DEFAULT 0;')
   const adapter = {
+    transaction: fn => fn,
     prepare(sql) {
       const statement = db.prepare(sql)
       statement.setAllowUnknownNamedParameters(true)
@@ -48,6 +49,10 @@ try {
   queries.setShowDirTags(false)
   const input = { type: 'app', title: 'mango', file_path: originalPath, rating: 0 }
   const created = queries.upsertResource(input)
+  const legacy = { ...created }
+  delete legacy.file_size
+  db.prepare('DELETE FROM resources WHERE id=?').run(created.id)
+  assert.equal(queries.restoreResource(legacy).file_size, readFileSync(originalPath).length)
   assert.equal(queries.upsertResource({ ...input, title: 'MangoDisk' }, true).title, 'MangoDisk')
   queries.updateResource(created.id, { title: 'My Mango.exe', user_modified: 1 })
   assert.equal(queries.upsertResource(input, true), null, 'shortcut scans must not replace manual names')
@@ -169,6 +174,20 @@ try {
   await page.reload({ waitUntil: 'domcontentloaded' })
   await page.locator('.card').filter({ hasText: 'Final manual name' }).waitFor()
   await captureVisualWindow(page, join(evidenceDir, 'saved-after-reload.png'))
+  const savedCard = page.locator('.card').filter({ hasText: 'Final manual name' })
+  await savedCard.click({ button: 'right' })
+  await page.locator('.context-menu button.danger').filter({ hasText: /忽略|Ignore/ }).click()
+  await page.locator('.toast-undo-btn').waitFor()
+  assert.equal(await getResource(), null)
+  await page.locator('.toast-undo-btn').click()
+  await savedCard.waitFor()
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  await savedCard.waitFor()
+  const restored = await getResource()
+  assert.equal(restored.file_path, repairedPath)
+  assert.equal(restored.file_size, saved.file_size)
+  assert.equal(restored.user_modified, 1)
+  assert.equal(await page.evaluate(async () => (await window.api.ignoredPaths.getAll()).length), 0)
   assert.deepEqual(pageErrors, [], 'editing must not produce unhandled renderer errors')
   console.log(JSON.stringify({ uiTitleSave: true, pathConflictFeedback: true, failedCloseAndOpenBlocked: true,
     emptyPathRejected: true, retryAndOpenNewPath: true, reloadPersistence: true, pageErrors, evidenceDir }, null, 2))

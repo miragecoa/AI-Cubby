@@ -231,6 +231,12 @@ export const useResourceStore = defineStore('resources', () => {
     refreshFiltered()
   }
 
+  function applyGeneratedCover(id: string, path: string) {
+    // An idle cover write can finish after the resource has been ignored.
+    const current = resourceById.value.get(id)
+    if (current && !current.cover_path) current.cover_path = path
+  }
+
   function removeFromSnapshot(ids: string[]) {
     const idSet = new Set(ids)
     for (const id of ids) {
@@ -307,7 +313,7 @@ export const useResourceStore = defineStore('resources', () => {
     filtered, filtering, filteredQuery, refreshFiltered, counts,
     filteredTagCounts, filteredUntaggedCount, searchTags, resourceById,
     setContentSearchResults, setLearnedSearchResults,
-    loadAll, addOrUpdate, queueResourceUpdates, resourceBatchRevision, remove, ignore, batchIgnore,
+    loadAll, addOrUpdate, applyGeneratedCover, queueResourceUpdates, resourceBatchRevision, remove, ignore, batchIgnore,
     batchRemove, batchUpdate, batchReplacePath
   }
 })

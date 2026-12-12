@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  buildNoteOutlineRows,
   computeHeadingToggle,
   countSectionMatches,
   extractNoteOutline,
@@ -31,6 +32,36 @@ test('extractNoteOutline parses Markdown headings and maps levels 1..3', () => {
       { level: 3, title: '四级归为三级', lineIndex: 4, explicit: true },
     ]
   )
+})
+
+test('folding skips all descendants, preserves nested folds and attributes hidden hits to the visible parent', () => {
+  const text = '# A\n## B\n### C\n## D\n# E\n### F\n# G'
+  const outline = extractNoteOutline(splitNoteLines(text))
+  const [a, b, c, d, e, f] = outline
+  const counts = { [a.id]: 1, [c.id]: 2, [d.id]: 3, [f.id]: 4 }
+  const folded = new Set([a.id, b.id, e.id])
+  const { rows, hiddenParents } = buildNoteOutlineRows(outline, folded, counts)
+  assert.deepEqual(rows.map(r => [r.item.title, r.hasChildren, r.hits]), [
+    ['A', true, 6], ['E', true, 4], ['G', false, 0],
+  ])
+  assert.equal(hiddenParents.get(c.id), a.id)
+  assert.equal(hiddenParents.get(f.id), e.id)
+
+  folded.delete(a.id)
+  const reopened = buildNoteOutlineRows(outline, folded, counts)
+  assert.deepEqual(reopened.rows.map(r => r.item.title), ['A', 'B', 'D', 'E', 'G'])
+  assert.equal(reopened.hiddenParents.get(c.id), b.id)
+  assert.equal(reopened.rows[1].hits, 2)
+})
+
+test('duplicate headings fold independently after edits above them', () => {
+  const text = '## Same\n### A\n## Same\n### B'
+  const folded = new Set([extractNoteOutline(splitNoteLines(text))[2].id])
+  const edited = extractNoteOutline(splitNoteLines('New paragraph\n' + text))
+  const { rows } = buildNoteOutlineRows(edited, folded, {})
+  assert.deepEqual(rows.map(r => [r.item.title, r.collapsed]), [
+    ['Same', false], ['A', false], ['Same', true],
+  ])
 })
 
 test('parseHeadingLine auto-recognizes common Chinese/numbered chapter titles without false positives', () => {

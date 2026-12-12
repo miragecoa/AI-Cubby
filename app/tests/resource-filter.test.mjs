@@ -121,6 +121,10 @@ test('ignoring removes only its row and rejects delayed search or capture result
     assert.equal(store.filtered[0], survivor, 'unaffected rows retain their identity while filtering is paused')
     store.setContentSearchResults('needle', 'all', [removed])
     store.queueResourceUpdates([removed])
+    store.applyGeneratedCover(removed.id, 'late.png')
+    store.applyGeneratedCover(survivor.id, 'first.png')
+    store.applyGeneratedCover(survivor.id, 'second.png')
+    assert.equal(survivor.cover_path, 'first.png', 'late cover writes cannot overwrite an existing cover')
     interacting = false
     await new Promise(resolve => setTimeout(resolve, 550))
     await waitForFilter()
@@ -341,7 +345,6 @@ test('registered application updates retain identity, user data and statistics a
     assert.equal(cleanupResources('missing').resources, 0, 'protected package paths are not missing local files')
     assert.equal(getResourceById(first.id).open_count, 7)
     assert.equal(db.prepare('SELECT COUNT(*) AS n FROM resources').get().n, 1)
-    db.exec('ALTER TABLE ignored_paths ADD COLUMN added_at INTEGER DEFAULT 0')
     addIgnoredPath(next.filePath)
     assert.equal(isIgnored(next.filePath), true)
     removeIgnoredPath(next.filePath)
