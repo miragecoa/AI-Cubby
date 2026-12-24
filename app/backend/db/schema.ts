@@ -61,6 +61,17 @@ export const SCHEMA_SQL = `
     added_at INTEGER NOT NULL
   );
 
+  CREATE TABLE IF NOT EXISTS agent_trash (
+    trash_id TEXT PRIMARY KEY,
+    resource_id TEXT NOT NULL UNIQUE,
+    path_key TEXT NOT NULL UNIQUE,
+    deleted_at INTEGER NOT NULL,
+    resource_json TEXT NOT NULL,
+    tags_json TEXT NOT NULL,
+    note_revision TEXT
+  );
+  CREATE INDEX IF NOT EXISTS idx_agent_trash_deleted ON agent_trash(deleted_at DESC);
+
   CREATE TABLE IF NOT EXISTS blocked_dirs (
     path TEXT PRIMARY KEY
   );

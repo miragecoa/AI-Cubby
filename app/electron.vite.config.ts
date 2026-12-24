@@ -8,6 +8,7 @@ export default defineConfig({
       rollupOptions: {
         input: {
           main: resolve(__dirname, 'backend/main.ts'),
+          agent: resolve(__dirname, 'backend/agent/server.ts'),
           'content-worker': resolve(__dirname, 'backend/ai/content-worker.ts'),
           'search-body-worker': resolve(__dirname, 'backend/search-body-worker.ts'),
           'bookmarks-worker': resolve(__dirname, 'backend/bookmarks-worker.ts'),

@@ -308,7 +308,8 @@ export function restoreResource(resource: Resource): Resource | null {
 }
 
 export function isIgnored(filePath: string): boolean {
-  return !!getDb().prepare('SELECT 1 FROM ignored_paths WHERE path = ?').get(filePath.toLowerCase())
+  return !!getDb().prepare('SELECT 1 FROM ignored_paths WHERE path = @path UNION ALL SELECT 1 FROM agent_trash WHERE path_key = @path LIMIT 1')
+    .get({ path: filePath.toLowerCase() })
 }
 
 export function addIgnoredPath(filePath: string): void {

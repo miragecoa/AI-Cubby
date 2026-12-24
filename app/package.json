@@ -1,12 +1,13 @@
 {
   "name": "ai-cubby",
-  "version": "0.4.30",
+  "version": "0.4.31",
   "description": "AI小抽屉 - 本地资源自动入库与AI标签",
   "main": "out/main/main.js",
   "scripts": {
     "dev": "electron-vite dev",
     "build": "electron-vite build",
     "test": "node scripts/test-default.mjs",
+    "test:agent": "npm run build && node scripts/test-agent-flow.mjs",
     "test:import-filters": "node --experimental-strip-types --test tests/auto-import-filters.test.mjs",
     "test:window-state": "node --test tests/window-state.test.mjs",
     "test:window-controls": "npm run build && node scripts/test-window-controls.mjs",
@@ -16,6 +17,7 @@
     "test:resource-filter": "node --test tests/resource-filter.test.mjs",
     "test:note-outline": "node --experimental-strip-types --test tests/note-outline.test.mjs",
     "test:note-nav-flow": "npm run build && node scripts/test-note-search-outline.mjs",
+    "test:note-image-flow": "npm run build && node scripts/test-note-image-zoom.mjs",
     "test:interaction-performance": "node --test tests/interaction-performance.test.mjs tests/resource-filter.test.mjs",
     "test:updater": "node --test tests/updater-handoff.test.mjs",
     "perf:search-input": "npm run build && node scripts/perf-search-input.mjs",
@@ -33,6 +35,7 @@
   "devDependencies": {
     "@electron-toolkit/tsconfig": "^1.0.1",
     "@electron/rebuild": "^3.6.0",
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "@vitejs/plugin-vue": "^5.0.4",
     "electron": "^29.1.0",
     "electron-builder": "^24.13.3",
@@ -40,7 +43,8 @@
     "playwright-core": "^1.61.0",
     "typescript": "^5.4.2",
     "vite": "^5.2.0",
-    "vue-tsc": "^2.0.11"
+    "vue-tsc": "^2.0.11",
+    "zod": "^4.6.7"
   },
   "dependencies": {
     "@lucide/vue": "^1.45.0",

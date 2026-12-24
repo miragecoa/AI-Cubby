@@ -111,6 +111,21 @@ contextBridge.exposeInMainWorld('api', {
   },
 
   // 设置
+  agent: {
+    editing: (ids: string[]) => ipcRenderer.send('agent:editing', ids),
+    trash: (offset: number) => ipcRenderer.invoke('agent:trash', offset),
+    restore: (trashIds: string[]) => ipcRenderer.invoke('agent:restore', trashIds),
+    onRemoved: (callback: (ids: string[]) => void) => {
+      const listener = (_event: Electron.IpcRendererEvent, ids: string[]) => callback(ids)
+      ipcRenderer.on('agent:removed', listener)
+      return () => ipcRenderer.removeListener('agent:removed', listener)
+    },
+    onTrashChanged: (callback: () => void) => {
+      ipcRenderer.on('agent:trash-changed', callback)
+      return () => ipcRenderer.removeListener('agent:trash-changed', callback)
+    },
+    settings: (action?: import('../shared/agent').AgentAction) => ipcRenderer.invoke('agent:settings', action)
+  },
   settings: {
     get: (key: string) => ipcRenderer.invoke('settings:get', key),
     set: (key: string, value: string) => ipcRenderer.invoke('settings:set', key, value),

@@ -81,6 +81,14 @@ declare global {
         pollLogin: () => Promise<{ pending: boolean; status: { authenticated: boolean; email: string; tier: string; betaAccess: boolean; checkedAt: number } }>
         logout: () => Promise<{ authenticated: boolean; email: string; tier: string; betaAccess: boolean; checkedAt: number }>
       }
+      agent: {
+        editing: (ids: string[]) => void
+        trash: (offset: number) => Promise<import('../../../shared/agent').TrashPage>
+        restore: (trashIds: string[]) => Promise<boolean>
+        onRemoved: (callback: (ids: string[]) => void) => () => void
+        onTrashChanged: (callback: () => void) => () => void
+        settings: (action?: import('../../../shared/agent').AgentAction) => Promise<import('../../../shared/agent').AgentStatus>
+      }
       settings: {
         get: (key: string) => Promise<string | null>
         set: (key: string, value: string) => Promise<void>

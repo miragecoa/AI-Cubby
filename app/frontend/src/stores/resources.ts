@@ -257,6 +257,11 @@ export const useResourceStore = defineStore('resources', () => {
     resourceById.value = byId
   }
 
+  if (globalThis.window?.api?.agent) onScopeDispose(window.api.agent.onRemoved(ids => {
+    removeFromSnapshot(ids)
+    resourceBatchRevision.value++
+  }))
+
   async function remove(id: string) {
     await window.api.resources.remove(id)
     removeFromSnapshot([id])

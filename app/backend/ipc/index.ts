@@ -1658,3 +1658,5 @@ function parseBookmarksHtml(html: string): Array<{ name: string; url: string; fo
   }
   return results
 }
+
+export { createEmptyManagedNote, sanitizeDocumentTitle, uniqueDocumentPath, updateManagedNoteSearchContent }

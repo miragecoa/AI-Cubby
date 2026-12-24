@@ -32,8 +32,8 @@ protocol.registerSchemesAsPrivileged([
   { scheme: 'local', privileges: { secure: true, standard: true, supportFetchAPI: true, stream: true } }
 ])
 import { initDatabase, getDb, clipboardAddItem, clipboardGetItem, clipboardTogglePin, clipboardCleanup, dataDir } from './db/index'
-import { getSetting, setSetting, addManualResource, runDirTagMigration, setShowDirTags, cleanupDirTagsForManagedNotes } from './db/queries'
-import { ensureProfiles, getProfileDir, loadManifest } from './db/profiles'
+import { getSetting, setSetting, addManualResource, getResourceById, runDirTagMigration, setShowDirTags, cleanupDirTagsForManagedNotes } from './db/queries'
+import { ensureProfiles, getProfileDir, loadManifest, getProfileDataLocation } from './db/profiles'
 import { registerIpcHandlers, resolveDroppedPaths, setOnLanguageChange } from './ipc/index'
 import { startMonitor, stopMonitor, flushRunningSessions } from './monitor/recent-files'
 import type { RunningEvent } from './monitor/recent-files'
@@ -46,6 +46,11 @@ import { processPendingSearchJudgments } from './search-learning'
 import { ShortcutManager, SHORTCUT_IDS, type ShortcutId } from './hotkeys/shortcut-manager'
 import { WindowsShortcutHook } from './hotkeys/windows-hook'
 import { MainWindowState, initialWindowBounds } from './main-window-state'
+import { agentHome } from './agent/connection'
+import { createAgentSettings } from './agent/install'
+import { createWriter } from './agent/bridge'
+import { version as desktopVersion } from '../package.json'
+import type { AgentAction } from '../shared/agent'
 
 let mainWindow: BrowserWindow | null = null
 let mainWindowState: MainWindowState | null = null
@@ -976,6 +981,72 @@ app.whenReady().then(() => {
   clipboardImgDir = join(dataDir, 'clipboard')
   mkdirSync(clipboardImgDir, { recursive: true })
   registerIpcHandlers(win => win === mainWindow ? mainWindowState : null)
+  const libraryPath = getProfileDataLocation().dbPath
+  const agentSettings = createAgentSettings(agentHome(), libraryPath, desktopVersion)
+  const editing = new Set<string>()
+  ipcMain.on('agent:editing', (event, ids) => {
+    if (event.sender !== mainWindow?.webContents || !Array.isArray(ids)) return
+    editing.clear()
+    for (const id of ids) if (typeof id === 'string') editing.add(id)
+  })
+  const writer = createWriter(agentSettings.channel, async (action, args) => {
+    const { write } = await import('./agent/writes')
+    const access = agentSettings.status()
+    if (willQuit || !access.writeLibrary || getSetting('consent_given') !== '1' ||
+        getProfileDataLocation().dbPath !== libraryPath) return { error: 'WRITE_DISABLED' }
+    const result = write(action, args, editing, access.deleteLibrary)
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if ('deleted' in result || 'restored' in result) {
+        if ('deleted' in result && result.deleted) mainWindow.webContents.send('agent:removed', result.deleted.map(item => item.id))
+        else mainWindow.webContents.send('resources:reload')
+        mainWindow.webContents.send('agent:trash-changed')
+      } else if ('results' in result) {
+        const ids = [...new Set(result.results.map(item => item.id))]
+        mainWindow.webContents.send('resource:batch', ids.map(getResourceById).filter(Boolean))
+      } else if ('id' in result) {
+        const resource = getResourceById(result.id)
+        if (resource) mainWindow.webContents.send('resource:new', resource)
+      }
+    }
+    return result
+  })
+  app.on('before-quit', writer.stop)
+  if ((app.isPackaged || isSmokeTest) && getSetting('consent_given') === '1') {
+    writer.sync(agentSettings.apply('startup').writeLibrary)
+  }
+  function requireLibraryWindow(event: Electron.IpcMainInvokeEvent) {
+    if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame) {
+      throw new Error('Main window required')
+    }
+  }
+  // The owner can undo an assistant cleanup even after disconnecting all agents.
+  ipcMain.handle('agent:trash', async (event, offset: number) => {
+    requireLibraryWindow(event)
+    const { listTrash, prepareVisibility, schemas } = await import('./agent/library')
+    const db = getDb()
+    prepareVisibility(db)
+    return listTrash(db, schemas['list-trash'].parse({ offset, limit: 20 }))
+  })
+  ipcMain.handle('agent:restore', async (event, trashIds: string[]) => {
+    requireLibraryWindow(event)
+    const { write } = await import('./agent/writes')
+    if (willQuit || getProfileDataLocation().dbPath !== libraryPath) return false
+    const result = write('restore', { trashIds }, editing, false)
+    if (!('restored' in result)) return false
+    event.sender.send('resources:reload')
+    return true
+  })
+  ipcMain.handle('agent:settings', async (event, action?: AgentAction) => {
+    requireLibraryWindow(event)
+    if (action === undefined) return agentSettings.status()
+    if (!['enable', 'disable', 'allow', 'allow-write', 'allow-delete', 'restrict', 'repair'].includes(action) || getSetting('consent_given') !== '1') {
+      throw new Error('Invalid action')
+    }
+    const status = agentSettings.apply(action)
+    writer.sync(status.writeLibrary)
+    if (!status.deleteLibrary) (await import('./agent/trash')).clearPreviews()
+    return status
+  })
   void refreshAccountStatus(true).then(status => {
     if (status.betaAccess) void processPendingSearchJudgments()
   }).catch(error => console.warn('[account] startup refresh failed:', error instanceof Error ? error.message : error))
@@ -1146,6 +1217,9 @@ app.whenReady().then(() => {
 
   createTray()
   createWindow()
+  mainWindow?.webContents.on('did-start-navigation', (_event, _url, inPlace, main) => {
+    if (main && !inPlace) editing.clear()
+  })
 
   // ── 首次安装次日提示（仅出现一次）────────────────────────
   // 安装当天记录日期；次日（D1）首次启动时弹一次 Toast，此后永不再弹。
@@ -1612,7 +1686,7 @@ ipcRenderer.on('debug:log',(_,l)=>addLine(l));
   const shortcutStartup = SHORTCUT_IDS.map(id => shortcuts.restore(id,
     getSetting(shortcutSettings[id]) ?? shortcutDefaults[id],
     getSetting(`${shortcutSettings[id]}Takeover`) === 'true'))
-  startClipboardPolling()
+  if (!isSmokeTest) startClipboardPolling()
 
   ipcMain.handle('hotkey:get', () => normalizeAccelerator(getSetting('hotkeyWake') ?? 'Alt+Space'))
   ipcMain.handle('hotkey:status', async () => {

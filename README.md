@@ -150,6 +150,22 @@ Or go directly to the [Releases](../../releases) page:
 
 > Requires Windows 10 or later
 
+### View images in notes
+
+Double-click an image in a note to open it full screen. Roll the mouse wheel to zoom around the pointer, then drag to pan. Double-click the image or click the zoom percentage to fit it again. Press Esc to return to the note.
+
+### Connect an AI assistant
+
+Keep discovery selected on first launch, or enable it in **Settings → AI assistants**. In a new local Codex or Antigravity chat, say **Connect to aicubby**. If the skill is missing, use **Repair connection** and restart the assistant.
+
+The default connection reports version and access only. Allow reading to ask which apps you use most or to summarize a saved note. Private, ignored and excluded items stay hidden. Your assistant may send results to its model provider.
+
+Turn on **Allow creating and editing** to save a conversation as a tagged note, update a passage, add files or bookmarks, and organize titles, descriptions, categories, tags and pins. Keep AI-Cubby running in the tray for edits. Open drafts are protected.
+
+Read, create, edit, remove and restore up to 50 items per batch. Removal requires **Allow moving items to trash**. The assistant previews the exact selection before removing it. Any change to a selected entry cancels the batch. Files stay on disk. Recover items from **Settings → AI assistants → AI assistant trash**, even after disconnecting.
+
+For persistent MCP tools, ask your assistant to **connect to aicubby and add it as an MCP server**, or copy the stdio configuration from Settings. [Interface and permissions](docs/agent.md)
+
 ---
 
 ## Build from source

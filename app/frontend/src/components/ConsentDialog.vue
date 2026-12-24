@@ -52,6 +52,12 @@
           </div>
         </div>
 
+        <label class="agent-choice">
+          <input v-model="agentDiscovery" type="checkbox" data-testid="agent-consent">
+          <span>{{ t('settings.agent.welcome') }}<small>{{ t('settings.agent.welcomeHint') }}</small></span>
+        </label>
+        <div v-if="agentError" class="agent-warning" role="alert">{{ t('settings.agent.setupError') }}</div>
+
         <!-- Advanced settings toggle (expands right panel) -->
         <button class="adv-toggle" :class="{ active: showAdvanced }" @click="showAdvanced = !showAdvanced">
           <span class="adv-chevron" :class="{ open: showAdvanced }" v-html="chevronRightIcon" />
@@ -61,7 +67,7 @@
         <!-- Actions -->
         <div class="actions">
           <button class="btn-quit" @click="quit">{{ t('consent.quit') }}</button>
-          <button class="btn-start" @click="start">{{ t('consent.start') }}</button>
+          <button class="btn-start" :disabled="starting" @click="start">{{ t('consent.start') }}</button>
         </div>
       </div>
 
@@ -104,6 +110,9 @@ const settingsStore = useSettingsStore()
 const emit = defineEmits<{ (e: 'consent', mode: 'auto' | 'manual'): void }>()
 
 const mode = ref<'auto' | 'manual'>('auto')
+const agentDiscovery = ref(true)
+const agentError = ref(false)
+const starting = ref(false)
 const showAdvanced = ref(false)
 const blockedDirs = ref<string[]>([])
 
@@ -132,11 +141,26 @@ async function removeDir(dir: string) {
 }
 
 async function start() {
-  await window.api.settings.set('consent_given', '1')
-  if (mode.value === 'manual') {
-    await window.api.settings.set('monitorEnabled', 'false')
+  if (starting.value) return
+  starting.value = true
+  try {
+    await window.api.settings.set('consent_given', '1')
+    if (mode.value === 'manual') await window.api.settings.set('monitorEnabled', 'false')
+    if (agentDiscovery.value) {
+      const result = await window.api.agent.settings('enable').catch(() => null)
+      if (!result?.enabled || result.problem) {
+        if (result?.enabled) await window.api.agent.settings('disable')
+        agentError.value = true
+        agentDiscovery.value = false
+        return
+      }
+    } else {
+      await window.api.agent.settings('disable')
+    }
+    emit('consent', mode.value)
+  } finally {
+    starting.value = false
   }
-  emit('consent', mode.value)
 }
 
 async function quit() {
@@ -406,6 +430,27 @@ async function quit() {
   line-height: 1.4;
 }
 
+.agent-choice {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  width: 100%;
+  margin: 6px 0;
+  font-size: 13px;
+  line-height: 1.45;
+  cursor: pointer;
+}
+.agent-choice input { accent-color: var(--accent); margin: 3px 0 0; }
+.agent-choice small { display: block; font-size: 12px; color: var(--text-2); }
+.agent-warning { color: var(--danger); font-size: 12px; }
+
+@media (max-height: 680px) {
+  .col-left { padding: 15px 24px; }
+  .logo-img { width: 40px; height: 40px; margin-bottom: 6px; }
+  .mode { padding: 9px 12px; }
+  .col-left .actions { padding-top: 6px; }
+}
+
 /* Advanced settings toggle */
 .adv-toggle {
   display: flex;
@@ -444,6 +489,10 @@ async function quit() {
   width: 100%;
   margin-top: auto;
   padding-top: 14px;
+  position: sticky;
+  bottom: 0;
+  background: var(--surface);
+  flex-shrink: 0;
 }
 
 .btn-quit {

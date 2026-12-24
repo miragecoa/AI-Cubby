@@ -81,26 +81,18 @@ jobs:
             "
           done
 
-          # Beta channel always gets latest-beta.json
-          aws s3 cp manifest.json "s3://ai-resource-manager/latest-beta.json" \
+          # Each channel keeps its own release until it is explicitly updated.
+          if [ "$IS_BETA" = "true" ]; then
+            MANIFEST_NAME=latest-beta.json
+          else
+            MANIFEST_NAME=latest.json
+          fi
+          aws s3 cp manifest.json "s3://ai-resource-manager/$MANIFEST_NAME" \
             --endpoint-url "$ENDPOINT" \
             --content-type "application/json" \
             --cache-control "no-store" \
             --no-progress
-          echo "latest-beta.json updated -> $PUBLIC_BASE/latest-beta.json"
-
-          # Stable releases also update latest.json (beta releases never touch this)
-          # This ensures old app versions (which only know about latest.json) never see beta builds.
-          if [ "$IS_BETA" = "false" ]; then
-            aws s3 cp manifest.json "s3://ai-resource-manager/latest.json" \
-              --endpoint-url "$ENDPOINT" \
-              --content-type "application/json" \
-              --cache-control "no-store" \
-              --no-progress
-            echo "latest.json updated -> $PUBLIC_BASE/latest.json"
-          else
-            echo "Beta release: skipping latest.json update (stable users unaffected)"
-          fi
+          echo "$MANIFEST_NAME updated -> $PUBLIC_BASE/$MANIFEST_NAME"
 
           # Generate and upload changelog.json from GitHub releases API.
           # Hosted on R2 so clients in China can fetch it without VPN.

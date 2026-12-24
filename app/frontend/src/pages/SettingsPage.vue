@@ -22,6 +22,87 @@
         </div>
       </section>
 
+      <section class="section" data-testid="agent-settings">
+        <h2 class="section-title">{{ t('settings.agent.title') }}</h2>
+        <div class="setting-row">
+          <div class="setting-info">
+            <div class="setting-label">{{ t('settings.agent.discovery') }}</div>
+            <div class="setting-desc">{{ t('settings.agent.discoveryHint') }}</div>
+          </div>
+          <button class="toggle" role="switch" data-testid="agent-enabled"
+            :disabled="agentBusy || !agent" :class="{ on: agent?.enabled }"
+            :aria-checked="!!agent?.enabled" :aria-label="t('settings.agent.discovery')"
+            @click="changeAgent(agent?.enabled ? 'disable' : 'enable')"><span class="toggle-thumb" /></button>
+        </div>
+        <template v-if="agent?.enabled">
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-label">{{ t('settings.agent.read') }}</div>
+              <div class="setting-desc">{{ t('settings.agent.readHint') }}</div>
+            </div>
+            <button class="toggle" role="switch" data-testid="agent-read"
+              :disabled="agentBusy" :class="{ on: agent.readLibrary }"
+              :aria-checked="agent.readLibrary" :aria-label="t('settings.agent.read')"
+              @click="changeAgent(agent.readLibrary ? 'restrict' : 'allow')"><span class="toggle-thumb" /></button>
+          </div>
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-label">{{ t('settings.agent.write') }}</div>
+              <div class="setting-desc">{{ t('settings.agent.writeHint') }}</div>
+            </div>
+            <button class="toggle" role="switch" data-testid="agent-write"
+              :disabled="agentBusy" :class="{ on: agent.writeLibrary }"
+              :aria-checked="agent.writeLibrary" :aria-label="t('settings.agent.write')"
+              @click="changeAgent(agent.writeLibrary ? 'allow' : 'allow-write')"><span class="toggle-thumb" /></button>
+          </div>
+          <div v-if="agent.writeLibrary" class="setting-row">
+            <div class="setting-info">
+              <div class="setting-label">{{ t('settings.agent.remove') }}</div>
+              <div class="setting-desc">{{ t('settings.agent.removeHint') }}</div>
+            </div>
+            <button class="toggle" role="switch" data-testid="agent-delete"
+              :disabled="agentBusy" :class="{ on: agent.deleteLibrary }"
+              :aria-checked="agent.deleteLibrary" :aria-label="t('settings.agent.remove')"
+              @click="changeAgent(agent.deleteLibrary ? 'allow-write' : 'allow-delete')"><span class="toggle-thumb" /></button>
+          </div>
+          <div class="setting-row agent-tools">
+            <div class="setting-info">
+              <div class="setting-label">{{ t('settings.agent.example') }}</div>
+              <div v-if="!agent.problem || agentFeedback !== 'hint'" class="setting-desc" role="status">{{ t('settings.agent.' + agentFeedback) }}</div>
+            </div>
+            <button class="profile-btn" :disabled="agentBusy" @click="changeAgent('repair')">{{ t('settings.agent.repair') }}</button>
+            <button class="profile-btn" :disabled="agentBusy" data-testid="agent-copy" @click="copyAgentConfig">{{ t('settings.agent.copy') }}</button>
+          </div>
+        </template>
+        <div v-if="agent?.problem || agentFailed" class="agent-problem" role="alert">
+          {{ t('settings.agent.' + (agent?.problem || 'unavailable')) }}
+        </div>
+        <details class="agent-bin" @toggle="toggleTrash">
+          <summary data-testid="agent-trash">{{ t('settings.agent.bin') }}</summary>
+          <div v-if="trashOpen" class="trash-content">
+            <div v-if="trashError" class="agent-problem" role="alert">{{ t('settings.agent.trashError') }}</div>
+            <div v-if="!trashItems.length && !trashBusy && !trashError" class="setting-desc">{{ t('settings.agent.empty') }}</div>
+            <template v-if="trashItems.length">
+              <div class="trash-actions">
+                <button class="profile-btn" data-testid="trash-select" :disabled="trashBusy" @click="selectTrashPage">
+                  {{ t(trashSelected.length === trashItems.length ? 'settings.agent.clear' : 'settings.agent.all') }}
+                </button>
+                <button class="profile-btn primary" data-testid="trash-restore" :disabled="!trashSelected.length || trashBusy" @click="restoreSelected">
+                  {{ t('settings.agent.restore', { count: trashSelected.length }) }}
+                </button>
+                <button v-if="trashOffset" class="profile-btn" :disabled="trashBusy" @click="loadTrash(trashOffset - 20)">{{ t('settings.agent.prev') }}</button>
+                <button v-if="trashMore" class="profile-btn" :disabled="trashBusy" @click="loadTrash(trashOffset + 20)">{{ t('settings.agent.next') }}</button>
+              </div>
+              <label v-for="item in trashItems" :key="item.trashId" class="trash-item">
+                <input v-model="trashSelected" type="checkbox" :disabled="trashBusy" :value="item.trashId">
+                <span :title="item.title">{{ item.title }}</span>
+                <time>{{ new Date(item.deletedAt).toLocaleString() }}</time>
+              </label>
+            </template>
+          </div>
+        </details>
+      </section>
+
       <!-- 软件更新 -->
       <section class="section">
         <h2 class="section-title">{{ t('settings.update.title') }}</h2>
@@ -736,9 +817,83 @@ import { useI18n } from 'vue-i18n'
 import { showConfirm } from '../utils/confirm-dialog'
 import { useSettingsStore, DARK_THEME, COLOR_PALETTES } from '../stores/settings'
 import type { PaletteId, BrightnessMode } from '../stores/settings'
+import type { AgentAction, AgentStatus, TrashItem } from '../../../shared/agent'
 
 const settingsStore = useSettingsStore()
 const { t } = useI18n()
+
+const agent = ref<AgentStatus>()
+const agentBusy = ref(false)
+const agentFailed = ref(false)
+const agentFeedback = ref('hint')
+const trashOpen = ref(false)
+const trashItems = ref<TrashItem[]>([])
+const trashSelected = ref<string[]>([])
+const trashBusy = ref(false)
+const trashOffset = ref(0)
+const trashMore = ref(false)
+const trashError = ref(false)
+let trashRequest = 0
+async function loadTrash(offset = 0) {
+  const request = ++trashRequest
+  trashError.value = false
+  trashBusy.value = true
+  trashSelected.value = []
+  try {
+    const page = await window.api.agent.trash(offset)
+    if (request !== trashRequest) return
+    if (offset && !page.items.length) return void loadTrash()
+    trashItems.value = page.items
+    trashOffset.value = offset
+    trashMore.value = page.nextOffset !== null
+  } catch {
+    if (request === trashRequest) trashError.value = true
+  } finally {
+    if (request === trashRequest) trashBusy.value = false
+  }
+}
+function toggleTrash(event: Event) {
+  trashOpen.value = (event.target as HTMLDetailsElement).open
+  if (trashOpen.value) void loadTrash()
+}
+function selectTrashPage() {
+  trashSelected.value = trashSelected.value.length === trashItems.value.length ? [] : trashItems.value.map(row => row.trashId)
+}
+async function restoreSelected() {
+  if (trashBusy.value || !trashSelected.value.length) return
+  trashBusy.value = true
+  trashError.value = false
+  try {
+    const ok = await window.api.agent.restore([...trashSelected.value])
+    if (ok) await loadTrash(trashOffset.value)
+    else trashError.value = true
+  } catch { trashError.value = true } finally { trashBusy.value = false }
+}
+const offTrash = window.api.agent.onTrashChanged(() => { if (trashOpen.value) void loadTrash() })
+onUnmounted(offTrash)
+async function changeAgent(action?: AgentAction) {
+  if (agentBusy.value) return
+  agentBusy.value = true
+  agentFailed.value = false
+  agentFeedback.value = 'hint'
+  try {
+    agent.value = await window.api.agent.settings(action)
+    if (action === 'repair' && !agent.value.problem) agentFeedback.value = 'repaired'
+  } catch {
+    agentFailed.value = true
+  } finally {
+    agentBusy.value = false
+  }
+}
+async function copyAgentConfig() {
+  if (!agent.value?.mcpConfig) return
+  try {
+    await navigator.clipboard.writeText(agent.value.mcpConfig)
+    agentFeedback.value = 'copied'
+  } catch {
+    agentFeedback.value = 'copyError'
+  }
+}
 
 // ── 快捷键录制 ──
 const hotkeyRecording = ref(false)
@@ -1207,6 +1362,7 @@ const unsubProgress = window.api.onUpdateProgress((percent) => {
 onUnmounted(() => { unsubProgress(); _unsubDlDone?.(); _unsubDlError?.(); stopAccountPolling() })
 
 onMounted(() => {
+  void changeAgent()
   // Local IPC calls resolve immediately and must not wait behind network requests.
   void window.api.app.getVersion()
     .then((v) => { if (v) appVersion.value = v })
@@ -1421,6 +1577,18 @@ function onColorChange(key: string, e: Event) {
   opacity: 0.4;
   pointer-events: none;
 }
+
+.agent-tools { flex-wrap: wrap; gap: 8px; }
+.agent-bin { border: 1px solid var(--border); border-radius: 8px; background: var(--surface-2); }
+.agent-bin summary { font-size: 14px; padding: 12px 14px; cursor: pointer; }
+.trash-content { padding: 0 14px 12px; }
+.trash-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 0 0 10px; }
+.trash-item { display: flex; align-items: center; gap: 10px; border-top: 1px solid var(--border); font-size: 13px; padding: 8px 0; cursor: pointer; }
+.trash-item input { accent-color: var(--accent); }
+.trash-item span { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.trash-item time { color: var(--text-2); font-size: 12px; }
+.agent-tools .setting-info { flex: 1 1 230px; }
+.agent-problem { font-size: 13px; line-height: 1.5; color: var(--danger); margin-top: 6px; }
 
 .hotkey-input-wrap {
   display: flex;

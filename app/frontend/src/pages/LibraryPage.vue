@@ -1407,10 +1407,11 @@
     </Teleport>
 
     <Teleport to="body">
-      <div v-if="noteEditor.previewImage" class="note-image-preview" role="dialog" aria-modal="true" @click="noteEditor.previewImage = ''">
-        <img :src="noteEditor.previewImage" alt="" @click.stop />
-        <button type="button" class="note-image-preview-close" aria-label="Close" @click.stop="noteEditor.previewImage = ''">&times;</button>
-      </div>
+      <NoteImagePreview
+        v-if="noteEditor.previewImage"
+        :src="noteEditor.previewImage"
+        @close="noteEditor.previewImage = ''"
+      />
     </Teleport>
 
     <!-- 框选矩形 -->
@@ -2030,6 +2031,7 @@ import AddResourceModal from '../components/AddResourceModal.vue'
 import DropImportModal from '../components/DropImportModal.vue'
 import type { DropItem } from '../components/DropImportModal.vue'
 import ResourceDetailPanel from '../components/ResourceDetailPanel.vue'
+import NoteImagePreview from '../components/NoteImagePreview.vue'
 import { match as pinyinMatch } from 'pinyin-pro'
 import { showConfirm } from '../utils/confirm-dialog'
 
@@ -3150,6 +3152,11 @@ let toastTimer: any = null
 
 // Detail panel state
 const selectedId = ref<string | null>(null)
+// Register before the editor's async read. Never let an assistant replace an open draft.
+watch([selectedId, () => noteEditor.resource?.id], ids => {
+  window.api.agent.editing(ids.filter((id): id is string => !!id))
+}, { flush: 'sync' })
+onUnmounted(() => window.api.agent.editing([]))
 const selectedResource = computed(() =>
   selectedId.value ? (store.items.find(r => r.id === selectedId.value) ?? null) : null
 )
@@ -3293,10 +3300,6 @@ function onKeyDown(e: KeyboardEvent) {
       return
     }
     if (e.key === 'Escape') {
-      if (noteEditor.previewImage) {
-        noteEditor.previewImage = ''
-        return
-      }
       if (noteSearchQuery.value) {
         clearNoteSearch(true)
         return
@@ -7897,40 +7900,6 @@ async function deleteIgnored(filePath: string) {
 .note-editor-surface :deep(.resize-ne) { right: -7px; top: -7px; cursor: nesw-resize; }
 .note-editor-surface :deep(.resize-sw) { left: -7px; bottom: -7px; cursor: nesw-resize; }
 .note-editor-surface :deep(.resize-se) { right: -7px; bottom: -7px; cursor: nwse-resize; }
-.note-image-preview {
-  position: fixed;
-  inset: 0;
-  z-index: 10000;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 32px;
-  background: rgba(0, 0, 0, 0.78);
-  cursor: zoom-out;
-}
-.note-image-preview img {
-  width: 100%;
-  height: 100%;
-  max-width: 100vw;
-  max-height: 100vh;
-  object-fit: contain;
-  border-radius: 0;
-}
-.note-image-preview-close {
-  position: fixed;
-  top: 18px;
-  right: 22px;
-  width: 40px;
-  height: 40px;
-  border: 0;
-  border-radius: 50%;
-  background: rgba(0, 0, 0, 0.55);
-  color: #fff;
-  font-size: 30px;
-  line-height: 36px;
-  cursor: pointer;
-}
-
 .grid-sentinel {
   height: 1px;
   grid-column: 1 / -1;
